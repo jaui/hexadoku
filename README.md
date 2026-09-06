@@ -66,12 +66,15 @@ amd64 optimizations
   no heap allocation in the hot path. The C++ version allocated a full
   board object with 256 `vector<bool>` cells per search node.
 
-Typical numbers (same machine): built-in Elektor puzzle — old C++ solver
-~600 ms process runtime, Go solver ~32 µs per solve; hardest downloaded
-hexadoku (`extra3.txt`) ~3.8 ms; Norvig's `top95` hard-sudoku collection
-~85 µs per puzzle. The hot routines are specialized separately for 9x9
-and 16x16 (`solver.go`), which gains another ~13% on hard hexadokus
-compared to one size-generic core.
+Typical numbers, best of five runs on a quiet i7-1365U: built-in Elektor
+puzzle — old C++ solver ~600 ms process runtime, Go solver 27.5 µs per
+solve; hardest downloaded hexadoku (`extra3.txt`) 2.8 ms; Norvig's `top95`
+hard-sudoku collection ~85 µs per puzzle. The hot routines are specialized
+separately for 9x9 and 16x16 (`solver.go`), which gains another ~13% on
+hard hexadokus compared to one size-generic core.
+A second machine (Ryzen 5 5600X, `GOAMD64=v3`) lands within about 10% of
+these; both columns are in
+[`docs/README_project_transfer.md`](docs/README_project_transfer.md).
 
 Samurai layouts (Hexamurai)
 ---------------------------

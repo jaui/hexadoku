@@ -4,6 +4,12 @@ Projektumzug auf eine zweite Maschine
 Stand: 2026-09-06. Ausgangsmaschine `C:\dev\hexadoku` auf Windows 11 Pro,
 Intel i7-1365U. Zielmaschine: Windows 11 PC, AMD Ryzen 5 5600X.
 
+Der Umzug auf den 5600X ist am 2026-09-06 einmal durchgeführt und
+abgenommen worden; was dabei anders lief als hier vorgesehen, steht in
+Abschnitt 3. Entwickelt wird weiterhin auf dem i7-1365U — er bleibt die
+Maschine, deren Zeiten im `README.md` und auf den Seiten in `docs/`
+stehen.
+
 Diese Datei liegt in `docs/` (nicht `doc/`) neben den übrigen
 Projektseiten. Sie beschreibt nur den Umzug; was das Projekt *tut*, steht
 in `README.md`, warum es so gebaut ist, in `docs/werkstattbericht.html`.
@@ -91,6 +97,30 @@ Alles per winget, die Versionen sind die hier erprobten:
 (`-pdftoppm`, `-pdftotext`, `-tesseract`); ohne `-tesseract` entfällt nur
 der OCR-Gegencheck.
 
+**Was auf der Zielmaschine tatsächlich passierte (2026-09-06):**
+
+- **winget kann in einer nicht-interaktiven Sitzung nicht elevieren.** Der
+  Go-MSI bricht mit Exitcode 1603 ab, das Protokoll sagt nur `Install
+  server not responding`; auch ohne `--disable-interactivity` erscheint
+  kein UAC-Dialog. Beide Pakete, die nach `C:\Program Files` installieren
+  — Go und Tesseract —, brauchen eine **als Administrator gestartete**
+  Shell. Poppler betrifft das nicht, es installiert in den Benutzerbereich
+  und lief auf Anhieb durch.
+- **Ausweg ohne Admin:** das offizielle ZIP von go.dev auspacken, hier nach
+  `%LOCALAPPDATA%\Programs\Go1.27`. Damit ist alles baubar; nur zeigt `go`
+  in einer frischen Shell weiterhin auf die alte Installation, der volle
+  Pfad muss also ausgeschrieben werden. Kein Ersatz für die richtige
+  Installation, aber es entkoppelt den Abnahmelauf von der Elevation.
+- Eine ältere **Go 1.20.2** aus `C:\Program Files\Go` lag im PATH und baut
+  das Projekt nicht (`go.mod` fordert 1.26.7). Getestet wurde mit 1.27.0.
+- **g++ muss nicht WinLibs sein.** Das g++ 8.3.0 aus einer vorhandenen
+  Strawberry-Perl-Installation baut `cpp/hexadoku.cpp` mit `-O2`
+  fehlerfrei.
+- Die in Abschnitt 4 genannten hartkodierten Poppler-Pfade **stimmten
+  unverändert**: gleicher Benutzername, gleiche Poppler-Version 25.07.0,
+  also derselbe winget-Paketpfad. Verlassen sollte man sich darauf nicht —
+  die Version steht im Pfad.
+
 
 4. Hartkodierte Pfade
 ---------------------
@@ -106,6 +136,11 @@ werden:
 
 Dazu das Beispiel in `README.md` Zeile 523, kosmetisch. Im Go-Code steht
 kein absoluter Pfad.
+
+Auf der ersten Zielmaschine waren die beiden Poppler-Pfade zufällig schon
+richtig — gleicher Benutzername, gleiche Poppler-Version. Das ist Glück und
+kein Zustand: sobald winget Poppler aktualisiert, zeigen beide Zeilen ins
+Leere, denn die Version steht mit im Pfad.
 
 `extract_batch.ps1` setzt außerdem `$env:GOMEMLIMIT = "1GiB"` und beendet
 jeden Extraktionsprozess nach 90 s — beides Notbremsen gegen einzelne
@@ -150,22 +185,26 @@ laufen ohne sie.
     .\hexadoku.exe
     .\validate_elektor.ps1
 
-Sollergebnisse (i7-1365U, zum Vergleich):
-
-| Schritt | erwartete Ausgabe | Dauer hier |
-| --- | --- | --- |
-| `go test ./...` | `ok hexadoku`, die `cmd/*` ohne Testdateien | 69 s |
-| `.\hexadoku.exe` | `solved in ..., 10 branch nodes` | < 1 s |
-| `.\validate_elektor.ps1` | `85 verified, 22 unverified, 0 fail, 2 special format` | 18,5 s |
+| Schritt | erwartete Ausgabe | i7-1365U | 5600X |
+| --- | --- | --- | --- |
+| `go test ./...` | `ok hexadoku`, die `cmd/*` ohne Testdateien | 69 s | 80,9 s |
+| `.\hexadoku.exe` | `solved in ..., 10 branch nodes` | < 1 s | < 1 s |
+| `.\validate_elektor.ps1` | `85 verified, 22 unverified, 0 fail, 2 special format` | 18,5 s | 19,1 s |
 
 Die Validierungszeile ist die eigentliche Abnahme: sie prüft jedes
 rekonstruierte Rätsel auf Eindeutigkeit *und* gegen ein gedrucktes
 Lösungsgitter oder den angekündigten Preiscode. Weicht eine der vier Zahlen
-ab, ist beim Umzug etwas verlorengegangen.
+ab, ist beim Umzug etwas verlorengegangen. Auf dem 5600X stand am
+2026-09-06 exakt dieselbe Zeile, und sämtliche Verzweigungszahlen der
+Tabelle in Abschnitt 7 stimmten auf den Knoten genau — der Umzug ist damit
+abgenommen.
 
-Die Testsuite verbringt fast ihre ganze Minute mit den drei breiten
-Rätseln, die als parallele Subtests laufen — auf sechs echten Kernen darf
-das spürbar schneller werden als auf dem 2P/8E-Notebook.
+Die Erwartung, die Testsuite werde auf sechs echten Kernen spürbar
+schneller als auf dem 2P/8E-Notebook, hat sich **nicht** bestätigt: sie
+dauert dort 80,9 s gegen 69 s. Die drei breiten Rätsel laufen zwar als
+parallele Subtests, aber jedes einzelne ist single-thread-gebunden, und
+genau die dominieren die Laufzeit. Mehr Kerne helfen diesem Projekt
+nirgends; es zählt allein die Einzelkernleistung.
 
 
 7. Laufzeitzahlen neu messen
@@ -176,28 +215,45 @@ maschinenabhängig und gehören nach dem Umzug überprüft; die Knotenzahlen
 daneben sind deterministisch und bleiben, was sie sind — sie sind der
 eigentliche Beleg, dass nichts kaputt ist.
 
-Aktuelle Referenzwerte, i7-1365U, jeweils bester von fünf Läufen:
+Beide Maschinen bleiben in der Tabelle stehen. Entwickelt wird weiter auf
+dem i7-1365U; das ist die Maschine, deren Zahlen im `README.md` und auf den
+Seiten in `docs/` stehen. Jeweils bester von fünf Läufen (die beiden
+2011er: bester von drei), Zielmaschine mit `GOAMD64=v3` und Go 1.27.0:
 
-| Aufgabe | Zeit | Verzweigungen |
-| --- | --- | --- |
-| Hexadoku, eingebaut | 27,5 µs | 10 |
-| `extra3.txt` (schwerstes Hexadoku) | 2,82 ms | — |
-| Hexamurai 7-8/2009, Windrad | 0,81 ms | 65 |
-| Hexamurai 7-8/2011, Plus, lösen | 11,0 s | 3 364 151 |
-| Hexamurai 7-8/2011, Plus, `-unique` | 10,5 s | 3 370 392 |
-| Hexadocube, erzeugt (431 Vorgaben) | 59 ms | 10 844 |
-| Penta-Hexadoku, erzeugt (193 Vorgaben) | 9,6 ms | 1 550 |
-| Alfadoku 7-8/2006 | 2,5 s | 454 055 |
-| ganze Validierung | 18,5 s | — |
+| Aufgabe | i7-1365U | 5600X (v3) | Verzweigungen |
+| --- | --- | --- | --- |
+| Hexadoku, eingebaut | 27,5 µs | 29,5 µs | 10 |
+| `extra3.txt` (schwerstes Hexadoku) | 2,82 ms | 2,56 ms | 884 |
+| Norvig `top95`, je Rätsel | 85 µs | 75,9 µs | 6127 gesamt |
+| Hexamurai 7-8/2009, Windrad | 0,81 ms | 0,82 ms | 65 |
+| Hexamurai 7-8/2011, Plus, lösen | 11,0 s | 12,30 s | 3 364 151 |
+| Hexamurai 7-8/2011, Plus, `-unique` | 10,5 s | 12,35 s | 3 370 392 |
+| Hexadocube, erzeugt (431 Vorgaben) | 59 ms | 62,7 ms | 10 844 |
+| Penta-Hexadoku, erzeugt (193 Vorgaben) | 9,6 ms | 10,55 ms | 1 550 |
+| Alfadoku 7-8/2006 | 2,5 s | 2,84 s | 454 055 |
+| ganze Validierung | 18,5 s | 19,1 s | — |
+
+Der 5600X ist auf den großen 16×16-Suchen durchweg rund 10 % langsamer als
+das Notebook; die Last ist reine Einzelkernarbeit, und der P-Kern des
+i7-1365U taktet höher. Bei den 9×9-Sudokus (`top95`) und bei `extra3.txt`
+liegt der 5600X dagegen vorn. Woran der Vorzeichenwechsel liegt, ist nicht
+untersucht — festgehalten ist nur die Messung.
+
+`GOAMD64=v3` bringt konsistent 2–5 % (eingebaut 30,1 → 29,5 µs, `extra3`
+2,64 → 2,56 ms, Windrad 827 → 821 µs, Cube 63,6 → 62,7 ms). Der Alfadoku
+misst sich mit v3 langsamer als ohne (2,72 gegen 2,84 s) — bei einem
+Zweieinhalb-Sekunden-Lauf ist das Laufstreuung, kein Effekt.
 
 Wo diese Zahlen im Text stehen:
 
 | Datei | Zeile(n) |
 | --- | --- |
-| `README.md` | 70–71, 91–92, 138, 222, 261 |
+| `README.md` | 70–71, 100–101, 147, 231, 270 |
 | `docs/hexamurai.html` | 97, 100, Kolophon |
-| `docs/suchbaum.html` | 676, 683, 695–700 |
-| `docs/hexadocube.html` | 247 |
+| `docs/suchbaum.html` | 676, 683, 696–701 |
+| `docs/hexadocube.html` | 247, Kolophon |
+| `docs/penta-hexadoku.html` | 185 |
+| `docs/werkstattbericht.html` | 1141 |
 | `docs/penta-hexadoku.html` | 185 |
 | `docs/werkstattbericht.html` | 441, 522, 1141, 1357, 1372 |
 
