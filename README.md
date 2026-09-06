@@ -93,34 +93,33 @@ reaches it through the shared cells pins it down.
 
 The two issues do not use the same arrangement, and neither is the
 textbook cross. Both were read off the printed clue positions and are
-confirmed by the puzzles solving uniquely:
-
-| arrangement | raster | shared per pair | cells | units | clues | solves in |
-| --- | --- | --- | --- | --- | --- | --- |
-| 7-8/2009, pinwheel | 40×40 | 4×12 (three boxes) | 1088 | 228 | 409 | 0.8 ms, 65 nodes |
-| 7-8/2011, plus | 32×32 | 8×16 (half a grid) | 768 | 176 | 231 | 11 s, 3 364 151 nodes |
-| classic cross (`samurai`) | 21×21 / 40×40 | one box | 369 / 1216 | 131 / 236 | — | — |
-
-The 2011 layout has a curious property the unit table shows by itself:
-every row, column and box of its middle grid coincides with a unit of an
-outer grid, so declaring five grids yields 176 distinct units — exactly
-what the four outer grids contribute on their own. The middle grid adds
-no constraint, which leaves four only pairwise coupled grids at 30% clue
-density, and that is why it costs five orders of magnitude more search
-than the 2009 one.
+confirmed by the puzzles solving uniquely — the 2009 pinwheel in 0.8 ms
+over 65 branch nodes, the 2011 plus in 11 s over 3 364 151. Five orders
+of magnitude lie between them, and the reason is visible in the unit
+count alone: every row, column and box of the 2011 middle grid coincides
+with a unit of an outer grid, so the middle grid adds no constraint and
+leaves four only pairwise coupled grids at 30% clue density.
+[`docs/hexamurai.html`](docs/hexamurai.html) (German) draws both
+arrangements side by side and carries the census that derivation rests
+on. A classic cross is available too (`-gen samurai`), in both sizes.
 
 All of them are handled by the same code, with the grid corners as the
-only difference:
+only difference. The table is the map of the whole solver, three cores
+and the geometry they are driven by; `run()` in `hexadoku.go` picks one
+per puzzle, the wide core first, then the general one, then the
+specialized pair:
 
 | file | role |
 | --- | --- |
 | `chars.go` | value ↔ character encoding, shared by every variant |
 | `variant.go` | geometry: cells, units, and the text raster they sit on |
-| `general.go` | solver core driven by a `variant` (any unit list) |
+| `general.go` | solver core driven by a `variant` (any unit list), `uint16` masks |
+| `alpha.go` | the same search over `uint64` masks, for alphabets past 16 values |
+| `solver.go` | the hand-written 9x9 / 16x16 cores, the reference the other two are tested against |
 | `murai.go` | the five-grid arrangements, the chequerboard, CLI glue |
 | `cube.go` | the six faces of the hexadocube, folded up in 3D |
 | `digest.go` | the block/code assignment layer of the 2011 digest |
-| `solver.go` | the hand-written 9x9 / 16x16 cores (unchanged) |
+| `grey.go` | the grey answer cells and the prize code announced for them |
 
 The abstraction is the *unit*: a group of `n` cells that must contain
 every value exactly once. Rows, columns and boxes of a plain grid are
@@ -140,13 +139,12 @@ every unit several times over. On the built-in puzzle the general core
 now runs at 26 µs against the specialized core's 28 µs. Naked and hidden
 singles are monotone, so the fixpoint is the same one the full sweep
 reached; `propagate_test.go` keeps that sweep as an oracle and checks
-every puzzle in the archive for identical branch-node counts. On the
-2011 hexamurai, whose uniqueness proof is the longest search here, it
-halved the time; the other half went to `-unique` searching the tree
-once instead of twice, because `count` now hands back the first solution
-it finds (46-59 s down to 10 s). The specialized cores in `solver.go`
-stay as they are: they are the reference, and `go test` cross-checks the
-general core against them on all 102 reconstructed Elektor hexadokus.
+every puzzle in the archive for identical branch-node counts. The
+specialized cores in `solver.go` stay as they are: they are the
+reference, and `go test` cross-checks the general core against them on
+all 102 reconstructed Elektor hexadokus. The profile that led here, and
+what `-unique` gained by searching the tree once instead of twice, are in
+[`docs/werkstattbericht.html`](docs/werkstattbericht.html).
 
 Samurai puzzles are recognized by their cell count and are written on a
 character raster — one line per row, blanks where no grid covers the
@@ -160,11 +158,10 @@ position, so the blanks carry meaning:
 Hexadoku pages, where the puzzle is a graphic, these two pages carry
 every clue as a text glyph, so the transcription is exact rather than
 OCR: the glyph positions form one regular lattice across all five grids,
-and fitting that lattice maps each glyph to its cell. The fit has to be
-robust — the article text on the same page contains "0 to F" and "4x4",
-which look exactly like clues — so the pitch is taken as the *median*
-neighbour distance, the anchor as the median position, and only the block
-of consecutive lattice lines holding the most glyphs is kept. The
+and fitting that lattice maps each glyph to its cell. What makes that fit
+survive the article text on the same page — which contains "0 to F" and
+"4x4", looking exactly like clues — is in
+[`docs/werkstattbericht.html`](docs/werkstattbericht.html). The
 arrangement itself is not assumed: every known one is tried at every
 offset that fits, and one must place all clues on real cells without
 breaking a rule.
@@ -175,7 +172,7 @@ breaking a rule.
                      elektor_pdfs\Elektornonlinear.ir2009-07_08.pdf
 
 Reading the glyphs and fitting the lattice are shared with
-`cmd/alphaextract`, which does the same for the two wide puzzles below;
+`cmd/alphaextract`, which does the same for the three wide puzzles below;
 both live in `internal/pdftext`.
 
 Hexadocube
@@ -185,24 +182,12 @@ The double issue 7-8/2010 printed a **Hexadocube** (same designer): six
 hexadokus on the faces of a cube, drawn unfolded across pages 60-61 — the
 article calls it the development.
 
-                                +----+
-                                | 4  |     the four grids of the middle
-       +----+----+----+----+----+----+     row wrap around the cube,
-       | 0  | 1  | 2  | 3  |               face 4 is its top and face 5
-       +----+----+----+----+----+          its bottom
-                                | 5  |
-                                +----+
-
-The faces are linked by the cells lying on the cube edge between them —
-`cases` in the designer's French, which the English text renders as
-"boxes". Such a cell is one cell seen from two sides and is drawn once on
-each face, so both drawings must carry the same value; the magazine
-states the rule that way ("a character found on face 1 along the edge
-with face 2 will have to be copied across into the box on face 2 on the
-other side of the boundary"). At each of the eight cube corners three
-faces meet and three drawn cells coincide. The whole border ring is left
-empty in the printed puzzle, which is why a single face is not a hexadoku
-with 84 clues but a fragment.
+The faces are linked by the cells lying on the cube edge between them.
+Such a cell is one cell seen from two sides and is drawn once on each
+face, so both drawings must carry the same value. At each of the eight
+cube corners three faces meet and three drawn cells coincide. The whole
+border ring is left empty in the printed puzzle, which is why a single
+face is not a hexadoku with 84 clues but a fragment.
 
 Rather than tabulate those twelve identifications and the orientation of
 each, `cube.go` folds the net up: every face gets an origin and two axes
@@ -211,34 +196,26 @@ by a quarter turn about the shared edge, and cell `(r, c)` of a face
 lands on the lattice point `O + r*V + c*U` on the surface of a cube of
 side 15. Cells that end up at the same point *are* the same cell — the
 identification falls out of the coordinates, in the right orientation,
-with nothing to get wrong per edge:
+with nothing to get wrong per edge. What comes out is 1352 cells in 276
+units: the 288 units of six grids collapse to 276 because a boundary line
+of one face *is* a line of its neighbour, one unit declared twice, which
+`addUnit` merges — the same dedup that merges the shared boxes of a
+samurai.
 
-| | cells | drawn | units |
-| --- | --- | --- | --- |
-| interior of a face | 6·14·14 = 1176 | once | 3 |
-| on a cube edge | 12·14 = 168 | twice | 5 |
-| a cube corner | 8 | three times | 6 |
-| **total** | **1352** | 1536 characters | **276** |
-
-The 288 units of six grids collapse to 276 for the same reason: a
-boundary line of one face *is* a line of its neighbour, one unit declared
-twice, and `addUnit` merges them — the same dedup that merges the shared
-boxes of a samurai. A cube corner lies in six units and not nine, because
-the three lines meeting there are each shared by two of the three faces,
-so `maxCellUnits` stays at 6.
-
-A generated hexadocube (`-gen hexadocube`, in
-`puzzles/hexadocube_generated.txt`) has 431 clues and solves in 59 ms
-over 10 844 branch nodes.
+That census is the check on the fold, and
+[`docs/hexadocube.html`](docs/hexadocube.html) (German) has it in full,
+with a slider that folds the printed net up into the cube. A generated
+hexadocube (`-gen hexadocube`, in `puzzles/hexadocube_generated.txt`) has
+431 clues and solves in 59 ms over 10 844 branch nodes.
 
 EUC Penta-Hexadoku
 ------------------
 
 The double issue 7-8/2012 printed an **EUC Penta-Hexadoku**, again by
 Ghyselen, and its geometry turns out to be nothing new: measured off the
-page, the five grid corners are (0,8), (8,24), (16,0), (12,12), (24,16)
-on a 40x40 raster — exactly the pinwheel of the 2009 Hexamurai. What is
-new is one rule on top of the hexadoku ones, and it is not a unit at all:
+page, its five grid corners are character for character the pinwheel of
+the 2009 Hexamurai. What is new is one rule on top of the hexadoku ones,
+and it is not a unit at all:
 
 > the even numbers (0,2,4,6,8,A,C,E) only appear on a coloured
 > background, while the uneven numbers (1,3,5,7,9,B,D,F) only appear in
@@ -253,13 +230,9 @@ with instead of the constant `all`; for every other layout the array
 holds `all`, so the rule costs one load in place of one immediate and
 nothing else. Every unit has eight coloured and eight white cells, so the
 rule is satisfiable, and it halves the candidates of every cell before
-any propagation runs.
-
-The colouring is consistent over the overlaps because all five origins
-are even: a cell is coloured exactly when row+column is even. That phase
-was read off the page render — 465 coloured cells, no exception — and
-agrees with the 4x4 box the article fills in "to illustrate the
-arrangement of the even/uneven chequerboard".
+any propagation runs. How the phase of the colouring was read off the
+page, and why it stays consistent across the overlaps, is in
+[`docs/penta-hexadoku.html`](docs/penta-hexadoku.html) (German).
 
 Since the geometry is shared with the hexamurai, the cell count cannot
 tell the two apart, and a file asks for the layout by name:
@@ -276,41 +249,24 @@ Hexadoku 'Digest'
 Issue 3/2011 printed a **Hexadoku 'Digest'**: an ordinary 16x16 grid with
 73 clues and sixteen marked horizontal blocks of five cells, and one rule
 that is not a rule of sudoku at all — the blocks take the prize codes of
-sixteen earlier Hexadokus, one code each. The article names the set and
-no more:
-
-> Each block takes the solution of a Hexadoku puzzle that appeared in one
-> of 16 editions of Elektor magazine in the period January 2009 to June
-> 2010. The July & August 2009 double edition is excluded.
-
-That double issue carried the Hexamurai, which has no five-cell code, so
-sixteen monthly puzzles remain for sixteen blocks. Which block belongs to
-which month is *not* given — the bijection is part of the puzzle, and the
-extra knowledge is an unordered set of sixteen strings.
-
-All sixteen are recoverable from the archive. Elektor announces each code
-two issues later in the "Prize winners" box, and every one of them also
-turns up as five consecutive cells in the solution this repo reconstructed
-for that issue, which cross-checks the two readings against each other
-(two announcements come out of the scan damaged — `DFBl 2` and `68310'` —
-and the reconstructions settle them as `DFB12` and `6B310`).
+sixteen earlier Hexadokus, one code each. The article names the set — the
+sixteen monthly issues from January 2009 to June 2010 — and no more.
+Which block belongs to which month is *not* given: the bijection is part
+of the puzzle, and the extra knowledge is an unordered set of sixteen
+strings. All sixteen are recoverable from the archive, each of them twice
+over, which is what makes the reading trustworthy;
+[`docs/digest.html`](docs/digest.html) (German) lists them and where each
+one lands.
 
 A five-cell block matching a whole given string does not fit the unit
 abstraction, so `digest.go` puts one more layer of search around the
 ordinary one: pick the block with the fewest codes still fitting, try
 each, and let propagation between two assignments do the rest — the same
 MRV idea as the cell search, one level up. It is a strong filter, and the
-puzzle falls in **16 branch nodes**.
-
-Three things confirm the result:
-
-- the same 73 clues *without* the block rule have more than one solution,
-  exactly as the article claims;
-- the solved grid agrees with the solution Elektor printed in 5/2011 in
-  237 of 256 cells, the difference being two rows where the OCR of that
-  scan dropped characters;
-- the grey answer cells give `9302F`, and the printed grid shows `9302F`
-  in the same place.
+puzzle falls in **16 branch nodes**. The same 73 clues *without* the
+block rule have more than one solution, exactly as the article claims,
+and the grey answer cells give `9302F` — what the printed grid shows in
+the same place.
 
 `puzzles/elektor/2011-03.txt` carries the whole thing in its header:
 
@@ -326,41 +282,23 @@ Alfadoku, Alphanumski and AlphaSudoku
 Three summer double issues printed puzzles whose geometry is the plainest
 of the whole series — rows, columns and boxes of a single grid — and
 which were still out of reach for a long time. What stood in the way was
-the alphabet, not the layout.
+the alphabet, not the layout:
 
-**Alfadoku** (Elektuur 513, 7-8/2006) is the earliest and the only one
-designed by a *reader*, S. Jobse: one 25x25 grid in 5x5 boxes over the 25
-letters `A` to `Y` — "alle letters van het alfabet, met uitzondering van
-de Z" — with no digits and no extra rule at all. Only the Dutch edition
-of that issue is on archive.org (item `elektuur-513-2006-7-8`); unlike
-the scanned 2006 volumes it is born-digital, so its clues are text
-glyphs. The grid spans the double page unevenly: 16 columns left, 9
-right.
+| issue | puzzle | grid | alphabet | extra rule |
+| --- | --- | --- | --- | --- |
+| 7-8/2006 | *Alfadoku* (S. Jobse, a reader) | 25x25 in 5x5 boxes | `A`-`Y` | none |
+| 7-8/2007 | *Alphanumski* (Gery Szcepanski) | 36x36 in 6x6 boxes | `0-9A-Z` | none |
+| 7-8/2008 | *AlphaSudoku* (Ghyselen) | 25x25 in 5x5 boxes | `1-9A-P` | nine embedded 9x9 sudokus |
 
-**Alphanumski** (7-8/2007, by Gery Szcepanski, the one puzzle of the
-series not by Claude Ghyselen) is one 36x36 grid in 6x6 boxes over the 36
-characters `0-9` and `A-Z`, printed across a double page, 18 columns on
-each side. The chequerboard of its boxes is decoration, not a rule.
-
-**AlphaSudoku** (7-8/2008, Ghyselen's first for Elektor) is one 25x25
-grid in 5x5 boxes over 25 symbols — the digits `1-9` and the letters
-`A-P`, "including the letter 'O', hence the absence of the '0' in the
-numbers" — plus one extra rule:
-
-> The puzzle is essentially a (16x16) Alphadoku comprising nine classic
-> (9x9) Sudokus using numbers 1 through 9. … The nine embedded Sudokus
-> have a background colour.
-
-Measured off the page, the shading covers nine 3x3 blocks, one in the
-middle of each of the nine middle 5x5 boxes (rows and columns 7-9, 12-14,
-17-19). Every clue standing in one is a digit. That makes two additions:
-a shaded cell takes a digit and no letter, which is the same per-cell
-`allow` mask the penta-hexadoku uses for its chequerboard; and each block
-holds 1-9 once, which is nine more units — of *nine cells over nine
-values*, where every other unit of this puzzle has twenty-five of each.
-The rows and columns of the embedded sudoku need no units of their own: a
-shaded row crosses three blocks, so nine of its cells take digits only,
-and the 25-cell row already holds each digit exactly once.
+The AlphaSudoku's extra rule is nine shaded 3x3 blocks, one in the middle
+of each of the nine middle 5x5 boxes. That makes two additions: a shaded
+cell takes a digit and no letter, which is the same per-cell `allow` mask
+the penta-hexadoku uses for its chequerboard; and each block holds 1-9
+once, which is nine more units — of *nine cells over nine values*, where
+every other unit of this puzzle has twenty-five of each. The rows and
+columns of the embedded sudoku need no units of their own: a shaded row
+crosses three blocks, so nine of its cells take digits only, and the
+25-cell row already holds each digit exactly once.
 
 A candidate set is a bitmask, one bit per value, and the whole hot path
 depends on that, so 36 values are a different data type rather than a new
@@ -368,8 +306,8 @@ layout. `alpha.go` therefore carries the same search over `uint64` masks
 with one real generalization — a unit knows its own size and its own
 value set, which is what the nine blocks need. The 9/16 cores in
 `solver.go` and the `uint16` core in `general.go` are untouched. The cell
-count cannot recognize either puzzle (`countTokens` knows only `0-9A-F`),
-so a file names its layout, and the same binary solves it:
+count cannot recognize any of the three (`countTokens` knows only
+`0-9A-F`), so a file names its layout, and the same binary solves it:
 
     # variant: alphasudoku
     # grey: r20c6-c11
@@ -380,27 +318,18 @@ the answer cells two issues later — `IDRFBV` in 10/2006, `LVC4ZM1` in
 10/2007 and `HKCEAO` in 10/2008. Six or seven named cells out of 625 or
 1296 cannot agree by accident, so reproducing the code confirms the
 transcription, the rule model and the solver at once; the solver checks
-the claim itself, because it is the part that knows the alphabet. The
-AlphaSudoku falls to propagation **without a single branch**.
+the claim itself, because it is the part that knows the alphabet.
 
-The Alfadoku is the opposite, and the hardest puzzle in this archive by a
-wide margin: **454055 branch nodes**, about five seconds. That is what
-readers ran into in 2006. Elektuur printed their letters in 10/2006 — one
-had given up after weeks and suspected several solutions, another had
-written a program that solves sudokus and hexadokus but "blijft hangen
-omdat het geen eenduidige oplossing kan vinden" — and the editors hedged
-that with such a large puzzle they could not rule out more than one
-solution. They needn't have: it is uniquely solvable, and the six red
-cells give exactly the `IDRFBV` they announced. The programs of 2006 hung
-on difficulty, not on ambiguity.
-
-The Alphanumski, as printed, has **two solutions**. They differ in four
-cells forming a rectangle — r26c4, r26c33, r29c4, r29c33 — around which
-`9` and `X` can be swapped. All four are blank on the page (checked
-against the render at 300 dpi) and 820 of the 824 glyphs on the two pages
-are clues, so this is a flaw of the puzzle, not of the reading. It never
-mattered: none of the four is a grey cell, so both solutions give the
-same code, and `-unique` reports exactly that.
+They behave nothing alike. The AlphaSudoku falls to propagation **without
+a single branch**. The Alfadoku is the hardest puzzle in this archive by a
+wide margin — **454055 branch nodes**, about five seconds — which is what
+readers ran into in 2006, and it is uniquely solvable after all. The
+Alphanumski as printed has **two solutions**, differing in four cells that
+form a rectangle around which `9` and `X` can be swapped; none of the four
+is a grey cell, so both give the same code and `-unique` reports exactly
+that. [`docs/fremdformate.html`](docs/fremdformate.html) (German) has the
+magazine's own wording for each rule, the announced codes, and the reader
+letters the Alfadoku produced.
 
     hexadoku.exe -unique puzzles\elektor\2006-07_08.txt
     hexadoku.exe -unique puzzles\elektor\2008-07_08.txt
@@ -428,14 +357,38 @@ the twenty-five values and the nine blocks each need all nine digits, so
 a greedy random fill keeps painting itself into a corner. The rule that
 makes the puzzle easy to solve makes a grid hard to invent.
 
-Build
------
+Build and test
+--------------
 
-Requires Go (any recent version, amd64 recommended):
+Requires Go (any recent version, amd64 recommended). There are no external
+modules — the project is standard library only, so `go build` works
+offline.
 
     go build -o hexadoku.exe .
+    go vet ./...
+    go test ./...                      # ~70 s, mostly the three wide puzzles
+    go test -run TestPentaSolve .      # a single test
+    go test -bench . -run '^$' .       # the two core benchmarks
 
-Optionally `set GOAMD64=v3` before building to allow BMI/AVX codegen.
+Optionally `set GOAMD64=v3` before building to allow BMI/AVX codegen,
+worth a few per cent.
+
+The helper tools below are separate binaries, built one at a time:
+
+    go build -o hexextract.exe ./cmd/hexextract
+
+and likewise `alphaextract`, `muraiextract`, `cubeextract` and
+`elektordl`.
+
+`.\validate_elektor.ps1` is the end-to-end acceptance run over the whole
+reconstructed Elektor archive. It must finish with
+
+    validation: 85 verified, 22 unverified, 0 fail, 2 special format
+
+Branch-node counts are deterministic and are the real evidence that a
+change broke nothing; the times beside them are machine-dependent, and
+[`docs/README_project_transfer.md`](docs/README_project_transfer.md)
+holds them for the two machines this was measured on.
 
 Reference build of the old solver: `g++ -O2 --std=c++11 cpp/hexadoku.cpp -o cpp/hexadoku_cpp.exe`
 
@@ -539,28 +492,14 @@ clue (the *mask*). The printed previous-issue solution comes from the
 PDF text layer on born-digital issues; on scanned ones the same lattice
 detection finds the dense grid and tesseract reads it.
 
-Scans need four things a born-digital page does not:
-
-- **Deskew** (`deskew.go`). Half a degree off square is invisible in
-  print but fatal for a detector looking for the longest dark run inside
-  one pixel row. The angle comes from the sharpness of the horizontal ink
-  profile — scored *smoothed*, because only at zero degrees is the shift
-  exactly nothing, and an unsmoothed score hands "do not rotate" a bonus
-  no real angle can earn.
-- **A rigid comb** (`bestComb`). Some of the 17 row lines print too faint
-  for any per-line threshold. A hexadoku cell is square, so the row pitch
-  must equal the column pitch of the lattice already found: place the 17
-  rows as one comb and search only its offset, scored by its second
-  weakest line.
-- **Thresholds fitted to the page** (`raiseThresholds`, Otsu) when the
-  fixed ones find no ink at all, and a **tiled retry** for pages so bowed
-  that no single angle squares them.
-- **`-page N`** to work from a page identified elsewhere, for scans whose
-  text layer is too poor for the sweep.
-
-Where automation still fails, `-crops` exports magnified bands for
-reading by eye; five issues were recovered that way, and the masks
-re-detected afterwards match those readings cell for cell.
+Scans need four things a born-digital page does not: deskewing before any
+line detection (`deskew.go`), a rigid 17-line comb (`bestComb`) for row
+lines that print too faint for any per-line threshold, thresholds fitted
+to the page (`raiseThresholds`, Otsu) with a tiled retry for pages so
+bowed that no single angle squares them, and `-page N` to work from a
+page identified elsewhere. Each of those was its own failure with its own
+symptom, worked through in
+[`docs/werkstattbericht.html`](docs/werkstattbericht.html).
 
 Phase B pairs each mask with the solution that belongs to it. Elektor
 prints a puzzle's solution about two issues later, but the lag varies,
@@ -575,9 +514,8 @@ Validation is end-to-end (`validate_elektor.ps1`): every reconstructed
 puzzle must be uniquely solvable *and* its solution must equal a
 solution actually printed in some issue — or, where none was ever
 printed, the prize code the magazine announced for the grey answer cells.
-Current state over 110 PDFs: **85 verified, 22 uniquely solvable but
-without anything to compare to, 0 failures, 2 documented special
-formats.**
+It covers 110 PDFs; the line it prints today is in *Build and test*
+above.
 
 Uniqueness alone is not enough to trust a reconstruction. A faint
 printed *solution* grid can lose enough cells to the ink probe to pose as
@@ -606,8 +544,10 @@ The Dutch edition carries the same puzzle: `Elektuur2011-06.pdf` and
 and `elektuur-614-2014-12` items and read cleanly.
 
 For anything the automation cannot resolve, `-crops` exports the
-detected grids as readable PNG bands for visual transcription -
-`crops.ps1` wraps it and looks the page number up in `extract.log`:
+detected grids as magnified PNG bands for reading by eye — five issues
+were recovered that way, and the masks re-detected afterwards match those
+readings cell for cell. `crops.ps1` wraps it and looks the page number up
+in `extract.log`:
 
     .\crops.ps1 2009-01 2009-02 -Bands 8 -Out crops
 
