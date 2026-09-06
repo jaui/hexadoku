@@ -244,6 +244,16 @@ untersucht — festgehalten ist nur die Messung.
 misst sich mit v3 langsamer als ohne (2,72 gegen 2,84 s) — bei einem
 Zweieinhalb-Sekunden-Lauf ist das Laufstreuung, kein Effekt.
 
+Die C++-Referenz steht nicht mehr in der Tabelle, weil sich an ihr nichts
+mehr messen lässt. Sie hat keine eingebaute Uhr, messbar ist also nur die
+Prozesslaufzeit — und die beträgt auf dem 5600X 7,8 ms (`-O2`, g++ 8.3.0,
+bester von fünf), bei `-O0` 15 ms. Zum Vergleich: ein leeres `cmd /c exit`
+kostet auf derselben Maschine 8,3 ms und `hexadoku.exe` mit einer
+gedruckten Lösung 6,3 ms. Das eigentliche Lösen verschwindet in beiden
+Fällen im Prozessstart. Das `README.md` nannte hier bis 2026-09-06
+„~600 ms“; das ist auf keiner der beiden Maschinen reproduzierbar und dort
+jetzt durch diese Feststellung ersetzt.
+
 Wo diese Zahlen im Text stehen:
 
 | Datei | Zeile(n) |

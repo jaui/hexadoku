@@ -67,14 +67,20 @@ amd64 optimizations
   board object with 256 `vector<bool>` cells per search node.
 
 Typical numbers, best of five runs on a quiet i7-1365U: built-in Elektor
-puzzle — old C++ solver ~600 ms process runtime, Go solver 27.5 µs per
-solve; hardest downloaded hexadoku (`extra3.txt`) 2.8 ms; Norvig's `top95`
-hard-sudoku collection ~85 µs per puzzle. The hot routines are specialized
-separately for 9x9 and 16x16 (`solver.go`), which gains another ~13% on
-hard hexadokus compared to one size-generic core.
+puzzle 27.5 µs per solve; hardest downloaded hexadoku (`extra3.txt`)
+2.8 ms; Norvig's `top95` hard-sudoku collection ~85 µs per puzzle. The hot
+routines are specialized separately for 9x9 and 16x16 (`solver.go`), which
+gains another ~13% on hard hexadokus compared to one size-generic core.
 A second machine (Ryzen 5 5600X, `GOAMD64=v3`) lands within about 10% of
 these; both columns are in
 [`docs/README_project_transfer.md`](docs/README_project_transfer.md).
+
+The old C++ solver no longer fits beside those figures. It has no internal
+timer, so the only thing to measure is its process runtime, and that is
+now under 8 ms — less than an empty `cmd /c exit` costs on the same box.
+Earlier revisions of this README quoted ~600 ms for it; that does not
+reproduce on either machine, and process runtime has stopped being a
+usable unit at this speed.
 
 Samurai layouts (Hexamurai)
 ---------------------------
