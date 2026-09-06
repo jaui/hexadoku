@@ -1351,6 +1351,8 @@ func chain(outDir, solver string) error {
 				"transcribed visually",    // read by eye and checked
 				"muraiextract",            // one of the hexamurai
 				"alphaextract",            // the alphanumski or the alphasudoku
+				"cubeextract",             // the hexadocube
+				"pentaextract",            // the penta-hexadoku
 				"not a standalone puzzle", // a documented special format
 			} {
 				if strings.Contains(string(b), marker) {
