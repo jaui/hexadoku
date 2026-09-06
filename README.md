@@ -88,8 +88,8 @@ confirmed by the puzzles solving uniquely:
 
 | arrangement | raster | shared per pair | cells | units | clues | solves in |
 | --- | --- | --- | --- | --- | --- | --- |
-| 7-8/2009, pinwheel | 40×40 | 4×12 (three boxes) | 1088 | 228 | 409 | 2.2 ms, 65 nodes |
-| 7-8/2011, plus | 32×32 | 8×16 (half a grid) | 768 | 176 | 231 | 43 s, 3 364 151 nodes |
+| 7-8/2009, pinwheel | 40×40 | 4×12 (three boxes) | 1088 | 228 | 409 | 0.8 ms, 65 nodes |
+| 7-8/2011, plus | 32×32 | 8×16 (half a grid) | 768 | 176 | 231 | 11 s, 3 364 151 nodes |
 | classic cross (`samurai`) | 21×21 / 40×40 | one box | 369 / 1216 | 131 / 236 | — | — |
 
 The 2011 layout has a curious property the unit table shows by itself:
@@ -219,7 +219,7 @@ the three lines meeting there are each shared by two of the three faces,
 so `maxCellUnits` stays at 6.
 
 A generated hexadocube (`-gen hexadocube`, in
-`puzzles/hexadocube_generated.txt`) has 431 clues and solves in 197 ms
+`puzzles/hexadocube_generated.txt`) has 431 clues and solves in 59 ms
 over 10 844 branch nodes.
 
 EUC Penta-Hexadoku
@@ -258,7 +258,7 @@ tell the two apart, and a file asks for the layout by name:
     # variant: penta-hexadoku
 
 `puzzles/penta_generated.txt` shows what the rule is worth: its 193 clues
-solve uniquely in 39 ms as a penta-hexadoku, and the same 193 clues read
+solve uniquely in 9.6 ms as a penta-hexadoku, and the same 193 clues read
 as a plain hexamurai are ambiguous.
 
 Hexadoku 'Digest'
