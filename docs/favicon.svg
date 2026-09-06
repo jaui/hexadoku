@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- A hexadoku at tab size: sixteen 4x4 boxes on the site's palette,
+       the boxes tinted along the diagonals with the six grid colours of
+       spezial.css, cell lines faint and box lines in ink. Paper, ink and
+       the tints follow the viewer's colour scheme like the pages do. -->
+  <style>
+    .paper { fill: #FBFAF7; }
+    .rule  { stroke: #DED9D0; }
+    .ink   { stroke: #191614; }
+    .g1 { fill: #C8102E; } .g2 { fill: #1F6FB2; } .g3 { fill: #2F6B4F; }
+    .g4 { fill: #8A5A12; } .g5 { fill: #6B4A8A; } .g6 { fill: #0F7B84; }
+    .boxes { fill-opacity: 0.34; }
+    @media (prefers-color-scheme: dark) {
+      .paper { fill: #15130F; }
+      .rule  { stroke: #35302A; }
+      .ink   { stroke: #EEEAE2; }
+      .g1 { fill: #F2637A; } .g2 { fill: #6BB3EA; } .g3 { fill: #74C79C; }
+      .g4 { fill: #D8A75A; } .g5 { fill: #B698D8; } .g6 { fill: #56C3CC; }
+      .boxes { fill-opacity: 0.55; }
+    }
+  </style>
+  <clipPath id="tile"><rect x="0" y="0" width="64" height="64" rx="7"/></clipPath>
+  <rect class="paper" x="0" y="0" width="64" height="64" rx="7"/>
+  <g class="boxes" clip-path="url(#tile)">
+    <rect class="g1" x="0"  y="0"  width="16" height="16"/>
+    <rect class="g2" x="16" y="0"  width="16" height="16"/>
+    <rect class="g3" x="32" y="0"  width="16" height="16"/>
+    <rect class="g4" x="48" y="0"  width="16" height="16"/>
+    <rect class="g2" x="0"  y="16" width="16" height="16"/>
+    <rect class="g3" x="16" y="16" width="16" height="16"/>
+    <rect class="g4" x="32" y="16" width="16" height="16"/>
+    <rect class="g5" x="48" y="16" width="16" height="16"/>
+    <rect class="g3" x="0"  y="32" width="16" height="16"/>
+    <rect class="g4" x="16" y="32" width="16" height="16"/>
+    <rect class="g5" x="32" y="32" width="16" height="16"/>
+    <rect class="g6" x="48" y="32" width="16" height="16"/>
+    <rect class="g4" x="0"  y="48" width="16" height="16"/>
+    <rect class="g5" x="16" y="48" width="16" height="16"/>
+    <rect class="g6" x="32" y="48" width="16" height="16"/>
+    <rect class="g1" x="48" y="48" width="16" height="16"/>
+  </g>
+  <!-- cell lines, four per box -->
+  <path clip-path="url(#tile)" class="rule" fill="none" stroke-width="0.6" d="
+    M4 0V64 M8 0V64 M12 0V64 M20 0V64 M24 0V64 M28 0V64 M36 0V64 M40 0V64 M44 0V64 M52 0V64 M56 0V64 M60 0V64
+    M0 4H64 M0 8H64 M0 12H64 M0 20H64 M0 24H64 M0 28H64 M0 36H64 M0 40H64 M0 44H64 M0 52H64 M0 56H64 M0 60H64"/>
+  <!-- box lines and the frame -->
+  <path class="ink" fill="none" stroke-width="2" d="M16 0V64 M32 0V64 M48 0V64 M0 16H64 M0 32H64 M0 48H64"/>
+  <rect class="ink" fill="none" stroke-width="3" x="1.5" y="1.5" width="61" height="61" rx="6"/>
+</svg>
