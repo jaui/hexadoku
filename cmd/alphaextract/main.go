@@ -131,102 +131,12 @@ func pageList(pages []int) string {
 // readPage returns the sp.n x cols block of characters printed on one
 // page, and how many of them are clues.
 func readPage(pdftotext, path string, page int, sp spec, cols int, verbose bool) ([][]byte, int, error) {
-	glyphs, err := pdftext.ReadGlyphs(pdftotext, path, page, isAlnum)
+	grid, clues, err := pdftext.ReadBlock(pdftotext, path, page, sp.n, cols, 0, pdftext.IsAlnum, verbose)
 	if err != nil {
 		return nil, 0, err
 	}
-	if len(glyphs) < sp.minClues {
-		return nil, 0, fmt.Errorf("only %d candidate glyphs - is this the puzzle page?", len(glyphs))
-	}
-
-	xs := make([]float64, len(glyphs))
-	ys := make([]float64, len(glyphs))
-	for i, g := range glyphs {
-		xs[i], ys[i] = g.X, g.Y
-	}
-	ox, px, err := pdftext.FitAxis(xs)
-	if err != nil {
-		return nil, 0, fmt.Errorf("column lattice: %v", err)
-	}
-	oy, py, err := pdftext.FitAxis(ys)
-	if err != nil {
-		return nil, 0, fmt.Errorf("row lattice: %v", err)
-	}
-	if verbose {
-		fmt.Fprintf(os.Stderr, "page %d lattice: columns at %.2f + k*%.3f, rows at %.2f + k*%.3f\n",
-			page, ox, px, oy, py)
-	}
-
-	// index every glyph; anything off the lattice is running text
-	var onLattice []pdftext.Glyph
-	var rows, colIdx []int
-	for _, g := range glyphs {
-		c, okc := pdftext.Index(g.X, ox, px)
-		r, okr := pdftext.Index(g.Y, oy, py)
-		if !okc || !okr {
-			if verbose {
-				fmt.Fprintf(os.Stderr, "page %d: dropped %q at %.2f,%.2f (off the lattice)\n",
-					page, g.Ch, g.X, g.Y)
-			}
-			continue
-		}
-		g.R, g.C = r, c
-		onLattice = append(onLattice, g)
-		rows = append(rows, r)
-		colIdx = append(colIdx, c)
-	}
-	if len(onLattice) == 0 {
-		return nil, 0, fmt.Errorf("no glyph sits on the fitted lattice")
-	}
-
-	// FitAxis anchors the lattice in the middle of the page, so half the
-	// indices are negative; shift them to zero before looking for the
-	// block, because Window counts lines from zero upwards.
-	minR, minC := rows[0], colIdx[0]
-	for i := range onLattice {
-		minR, minC = min(minR, rows[i]), min(minC, colIdx[i])
-	}
-	for i := range onLattice {
-		onLattice[i].R -= minR
-		onLattice[i].C -= minC
-		rows[i], colIdx[i] = onLattice[i].R, onLattice[i].C
-	}
-
-	// the puzzle is the densest block of the right shape; glyphs outside
-	// it are text that happened to line up
-	r0, r1 := pdftext.Window(rows, sp.n)
-	c0, c1 := pdftext.Window(colIdx, cols)
-
-	grid := make([][]byte, sp.n)
-	for r := range grid {
-		grid[r] = []byte(strings.Repeat(".", cols))
-	}
-	clues := 0
-	for _, g := range onLattice {
-		if g.R < r0 || g.R > r1 || g.C < c0 || g.C > c1 {
-			if verbose {
-				fmt.Fprintf(os.Stderr, "page %d: dropped %q outside the block at row %d, column %d\n",
-					page, g.Ch, g.R, g.C)
-			}
-			continue
-		}
-		r, c := g.R-r0, g.C-c0
-		if grid[r][c] != '.' {
-			return nil, 0, fmt.Errorf("two clues %q and %q land on row %d, column %d",
-				grid[r][c], g.Ch, r+1, c+1)
-		}
-		grid[r][c] = g.Ch
-		clues++
-	}
-	if verbose {
-		fmt.Fprintf(os.Stderr, "page %d: %d clues in rows %d-%d, columns %d-%d\n",
-			page, clues, r0, r1, c0, c1)
+	if clues < sp.minClues {
+		return nil, 0, fmt.Errorf("only %d clues on the page - is this the puzzle page?", clues)
 	}
 	return grid, clues, nil
-}
-
-// isAlnum admits every character either alphabet can hold. The puzzle's
-// own alphabet is checked by the solver when it reads the file.
-func isAlnum(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z'
 }
