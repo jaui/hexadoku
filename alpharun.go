@@ -58,48 +58,15 @@ func wideVariantForText(text string) *wideVariant {
 	return nil
 }
 
-// readGrey collects the "# grey:" ranges and the "# code:" claim. Ranges
-// are written r<row>c<first>-c<last>, one-based, the same notation the
-// digest uses for its blocks; several lines are concatenated in order,
-// because the seven answer cells of the Alphanumski may well be split by
-// the gutter of the double page.
+// readGrey reads the answer cells and the claimed code; the header
+// syntax and its parser are shared with the general core in grey.go.
 func (v *wideVariant) readGrey(text string) {
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "#") {
-			continue
-		}
-		if _, rest, ok := strings.Cut(line, "grey:"); ok {
-			var row, c0, c1 int
-			if _, err := fmt.Sscanf(strings.TrimSpace(rest), "r%dc%d-c%d", &row, &c0, &c1); err != nil {
-				v.builderr = fmt.Errorf("%s: cannot read the grey range %q",
-					v.name, strings.TrimSpace(rest))
-				return
-			}
-			if row < 1 || row > v.n || c0 < 1 || c1 > v.n || c1 < c0 {
-				v.builderr = fmt.Errorf("%s: the grey range r%dc%d-c%d is not inside the grid",
-					v.name, row, c0, c1)
-				return
-			}
-			for c := c0; c <= c1; c++ {
-				v.grey = append(v.grey, (row-1)*v.n+c-1)
-			}
-			if v.greyText != "" {
-				v.greyText += " "
-			}
-			v.greyText += fmt.Sprintf("r%dc%d-c%d", row, c0, c1)
-			continue
-		}
-		if _, rest, ok := strings.Cut(line, "code:"); ok {
-			if f := strings.Fields(rest); len(f) > 0 {
-				v.greyCode = f[0]
-			}
-		}
+	cells, ranges, code, err := greyHeader(text, v.n, v.n, func(r, c int) int { return r*v.n + c })
+	if err != nil {
+		v.builderr = fmt.Errorf("%s: %v", v.name, err)
+		return
 	}
-	if v.greyCode != "" && len(v.greyCode) != len(v.grey) {
-		v.builderr = fmt.Errorf("%s: the header claims the %d character code %s "+
-			"for %d grey cells", v.name, len(v.greyCode), v.greyCode, len(v.grey))
-	}
+	v.grey, v.greyText, v.greyCode = cells, ranges, code
 }
 
 // runWide is runVariant for the wide core: same report, plus the grey

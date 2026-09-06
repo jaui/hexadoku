@@ -106,7 +106,31 @@ foreach ($p in $puzzles) {
         $u = .\hexadoku.exe -unique $p.FullName 2>$null
         $layout = 'multi-grid'
         if (($u -join ' ') -match '\(([^,]+), \d+ cells') { $layout = $Matches[1] }
-        if ($u | Select-String 'solution is unique') {
+        $unique = [bool]($u | Select-String 'solution is unique')
+        # Where the magazine announced a code for the grey cells, the
+        # solver checks it and says so; that settles the puzzle the way a
+        # printed solution would, uniqueness or not (the hexadocube and
+        # the penta-hexadoku have one, the two hexamurai do not).
+        $hit = $u | Select-String 'grey cells .* give (\S+), the code the magazine announced'
+        if ($hit) {
+            $code = $hit.Matches[0].Groups[1].Value
+            if ($unique) {
+                Write-Host "PASS $key ($layout, uniquely solvable; the grey cells give $code, the code the magazine announced)"
+                $pass++
+            } elseif ($u | Select-String 'grey cells are the same in every solution') {
+                Write-Host "PASS $key ($layout, more than one solution as printed, but every one gives $code in the grey cells - the code the magazine announced)"
+                $pass++
+            } else {
+                Write-Host "FAIL $key : $layout leaves the grey cells ambiguous"
+                $fail++
+            }
+            continue
+        }
+        if ($raw -match '(?m)^\s*#\s*code:') {
+            Write-Host "FAIL $key : $layout does not reproduce the announced code"
+            $fail++; continue
+        }
+        if ($unique) {
             Write-Host "PASS $key ($layout, uniquely solvable)"
             $pass++
         } else {

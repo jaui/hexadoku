@@ -66,6 +66,12 @@ type variant struct {
 	blocks [][]int
 	codes  [][]uint8
 
+	// grey answer cells in header order, the ranges as written, and the
+	// code the magazine announced if the file claims one; see grey.go
+	grey     []int
+	greyText string
+	greyCode string
+
 	builderr error // a header the layout could not be built from
 
 	ncu  [maxGCells]uint8 // units registered so far, build time only

@@ -188,14 +188,22 @@ func variantForText(text string) *variant {
 		name := strings.ToLower(fields[0])
 		// the digest needs its blocks and codes out of the same header,
 		// so it is built from the text rather than from a bare name
+		var v *variant
 		if name == "digest" || name == "hexadoku-digest" {
-			return digestVariant(text)
+			v = digestVariant(text)
+		} else if build, ok := namedVariants[name]; ok {
+			v = build()
+		} else {
+			continue
 		}
-		if build, ok := namedVariants[name]; ok {
-			return build()
-		}
+		v.readGrey(text)
+		return v
 	}
-	return variantFor(countAllTokens(text))
+	v := variantFor(countAllTokens(text))
+	if v != nil {
+		v.readGrey(text)
+	}
+	return v
 }
 
 // countAllTokens counts the puzzle cells in a whole text.
@@ -256,9 +264,28 @@ func runVariant(name string, v *variant, text string, bench int, checkUnique boo
 		}
 	}
 
+	if len(v.grey) > 0 {
+		got := v.greyString(&work)
+		switch {
+		case v.greyCode == "":
+			fmt.Printf("grey cells %s give %s\n", v.greyText, got)
+		case got == v.greyCode:
+			fmt.Printf("grey cells %s give %s, the code the magazine announced\n",
+				v.greyText, got)
+		default:
+			fmt.Fprintf(os.Stderr, "%s: grey cells %s give %s, but the header claims "+
+				"the announced code is %s\n", name, v.greyText, got, v.greyCode)
+			return false
+		}
+	}
+
 	if checkUnique {
 		if nsol > 1 {
 			fmt.Println("warning: solution is not unique")
+			if len(v.grey) > 0 && v.greyPinned(g, &work) {
+				fmt.Println("the grey cells are the same in every solution, " +
+					"so the answer is unambiguous")
+			}
 		} else {
 			fmt.Println("solution is unique")
 		}
