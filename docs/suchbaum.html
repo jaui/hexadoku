@@ -32,9 +32,9 @@
   --dead-wash:   #F8E9D8;
   --given-wash:  #EFEAE2;
 
-  --f-display: "Archivo", "Segoe UI", system-ui, sans-serif;
-  --f-body: "Source Serif 4", Georgia, serif;
-  --f-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   --shadow: 0 1px 2px rgba(25, 22, 20, 0.06), 0 8px 24px rgba(25, 22, 20, 0.05);
 }
@@ -94,8 +94,8 @@ body {
   background: var(--paper);
   color: var(--ink);
   font-family: var(--f-body);
-  font-size: 16px;
-  line-height: 1.6;
+  font-size: 17px;
+  line-height: 1.62;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -139,6 +139,16 @@ h1 {
   color: var(--muted);
 }
 .standfirst strong { color: var(--ink); font-weight: 600; }
+
+/* wie auf den Seiten mit spezial.css, nur auf die Tokens dieser Seite bezogen */
+code {
+  font-family: var(--f-mono);
+  font-size: 0.86em;
+  background: var(--surface-2);
+  padding: 0.1em 0.32em;
+  border-radius: 2px;
+  overflow-wrap: break-word;
+}
 
 /* ---------- puzzle picker ---------- */
 
@@ -536,7 +546,7 @@ footer.note {
   <p class="standfirst">
     Geraten wird erst, wenn nichts mehr abzuleiten ist — und dann an der
     <strong>engsten Stelle des Gitters</strong>. Hier läuft genau der Code aus
-    <code style="font-family:var(--f-mono);font-size:0.85em">solver.go</code>
+    <code>solver.go</code>
     schrittweise ab: Propagation bis zum Stillstand, dann die Zelle mit den wenigsten
     Kandidaten als Verzweigungspunkt.
   </p>
@@ -695,8 +705,8 @@ footer.note {
         <tbody>
           <tr><td>Elektor-Hexadoku 05/2009</td><td>16×16</td><td class="n">130</td><td class="n">0</td><td class="n">&lt; 1 ms</td></tr>
           <tr><td>Hexadoku, eingebaut</td><td>16×16</td><td class="n">115</td><td class="n">10</td><td class="n">27,5 µs</td></tr>
-          <tr><td>Sudoku <span style="font-family:var(--f-mono);font-size:0.85em">top95 #19</span></td><td>9×9</td><td class="n">23</td><td class="n">11</td><td class="n">&lt; 1 ms</td></tr>
-          <tr><td>Sudoku <span style="font-family:var(--f-mono);font-size:0.85em">top95 #49</span></td><td>9×9</td><td class="n">17</td><td class="n">446</td><td class="n">1,2 ms</td></tr>
+          <tr><td>Sudoku <span style="font-family:var(--f-mono);font-size:0.86em">top95 #19</span></td><td>9×9</td><td class="n">23</td><td class="n">11</td><td class="n">&lt; 1 ms</td></tr>
+          <tr><td>Sudoku <span style="font-family:var(--f-mono);font-size:0.86em">top95 #49</span></td><td>9×9</td><td class="n">17</td><td class="n">446</td><td class="n">1,2 ms</td></tr>
           <tr><td>Hexamurai 7-8/2009 · Windrad</td><td>1088 Zellen</td><td class="n">409</td><td class="n">65</td><td class="n">0,8 ms</td></tr>
           <tr class="hi"><td>Hexamurai 7-8/2011 · Plus</td><td>768 Zellen</td><td class="n">231</td><td class="n">3 364 151</td><td class="n">11 s</td></tr>
         </tbody>
@@ -707,7 +717,7 @@ footer.note {
 
 <footer class="note">
   Der Solver auf dieser Seite ist eine Zeile-für-Zeile-Übertragung von
-  <span style="font-family:var(--f-mono);font-size:0.85em">solver.go</span> nach JavaScript —
+  <code>solver.go</code> nach JavaScript —
   gleiche Kandidatenmasken, gleiche Reihenfolge der Propagationsdurchläufe, gleiche
   MRV-Wahl. Die Knotenzahlen stimmen mit der Go-Fassung überein: 11 · 446 · 0 · 10.
 </footer>
