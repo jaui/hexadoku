@@ -252,20 +252,22 @@ kostet auf derselben Maschine 8,3 ms und `hexadoku.exe` mit einer
 gedruckten Lösung 6,3 ms. Das eigentliche Lösen verschwindet in beiden
 Fällen im Prozessstart. Das `README.md` nannte hier bis 2026-09-06
 „~600 ms“; das ist auf keiner der beiden Maschinen reproduzierbar und dort
-jetzt durch diese Feststellung ersetzt.
+jetzt durch diese Feststellung ersetzt. Im Werkstattbericht standen
+dieselben 600 ms als Kennzahl-Kachel und als Symptom von SOLV-01 — die
+Kachel nennt jetzt die 27,5 µs je Lösung, und SOLV-01 hat einen Nachtrag,
+der die Zahl zurückzieht.
 
-Wo diese Zahlen im Text stehen:
+Wo diese Zahlen im Text stehen — Zeilennummern wandern bei jeder
+Textänderung, im Zweifel nach der Zahl selbst greppen:
 
 | Datei | Zeile(n) |
 | --- | --- |
-| `README.md` | 70–71, 100–101, 147, 231, 270 |
-| `docs/hexamurai.html` | 97, 100, Kolophon |
-| `docs/suchbaum.html` | 676, 683, 696–701 |
-| `docs/hexadocube.html` | 247, Kolophon |
+| `README.md` | 70–71, 80–81, 96–97, 139, 155, 209, 243, 369 |
+| `docs/hexamurai.html` | 97, 100, Kolophon (220) |
+| `docs/suchbaum.html` | 686, 693, 700–711 |
+| `docs/hexadocube.html` | 247, Kolophon (268–269) |
 | `docs/penta-hexadoku.html` | 185 |
-| `docs/werkstattbericht.html` | 1141 |
-| `docs/penta-hexadoku.html` | 185 |
-| `docs/werkstattbericht.html` | 441, 522, 1141, 1357, 1372 |
+| `docs/werkstattbericht.html` | 441, 499–500, 521–523, 1142, 1358, 1360, 1370, 1373 |
 
 **Messmethode.** Der i7-1365U ist ein Hybridchip aus zwei P- und acht
 E-Kernen. Derselbe Lauf schwankte hier um den Faktor zwei, je nachdem, auf

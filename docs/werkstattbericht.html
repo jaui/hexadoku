@@ -438,7 +438,7 @@ code {
 </header>
 
 <section class="figures">
-  <div class="fig"><b>600 ms → 32 µs</b><span>Pro Lösung</span></div>
+  <div class="fig"><b>27,5 µs</b><span>Pro Lösung</span></div>
   <div class="fig"><b>110</b><span>Hefte geladen</span></div>
   <div class="fig"><b>47 → 98</b><span>Hefte mit Ausbeute</span></div>
   <div class="fig"><b>86</b><span>Rätsel gewonnen</span></div>
@@ -494,9 +494,10 @@ code {
     <div>
       <h3>Ein Objekt pro Suchknoten</h3>
       <dl>
-        <div><dt>Symptom</dt><dd>Der C++-Solver braucht rund 600 ms für ein Rätsel, das kaum Rateschritte erfordert.</dd></div>
+        <div><dt>Symptom</dt><dd>Für den C++-Solver war rund eine halbe Sekunde je Rätsel notiert, auch für Gitter, die kaum Rateschritte erfordern.</dd></div>
         <div><dt>Ursache</dt><dd>Jeder Verzweigungsknoten kopierte ein Objekt mit 256 <code>vector&lt;bool&gt;</code>-Zellen — Heap-Allokation im heißesten Pfad.</dd></div>
-        <div><dt>Lösung</dt><dd>Kandidatenmengen als <code>uint16</code>-Bitmasken; der komplette Zustand liegt in einem flachen Struct von ~350 Byte. Backtracking ist eine Struct-Kopie, keine Allokation. <code>OnesCount16</code>/<code>TrailingZeros16</code> werden auf amd64 zu <code>POPCNT</code>/<code>TZCNT</code>. Ergebnis: <span class="win">32 µs statt 600 ms</span>.</dd></div>
+        <div><dt>Lösung</dt><dd>Kandidatenmengen als <code>uint16</code>-Bitmasken; der komplette Zustand liegt in einem flachen Struct von ~350 Byte. Backtracking ist eine Struct-Kopie, keine Allokation. <code>OnesCount16</code>/<code>TrailingZeros16</code> werden auf amd64 zu <code>POPCNT</code>/<code>TZCNT</code>. Ergebnis: <span class="win">27,5 µs je Lösung</span>.</dd></div>
+        <div><dt>Nachtrag</dt><dd>Die 600 ms sind zurückgezogen. Der C++-Solver hat keine eingebaute Uhr, messbar ist allein seine Prozesslaufzeit — und die beträgt neu gebaut 7,8 ms (g++ 8.3.0, <code>-O2</code>, bester von fünf), bei <code>-O0</code> 15 ms. Auf derselben Maschine kostet ein leeres <code>cmd /c exit</code> 8,3 ms: das Lösen verschwindet vollständig im Prozessstart, und die alte Zahl reproduziert auf keiner der beiden Maschinen. Der Vergleich fällt damit weg; was den Punkt trägt, steht in der Ursache — ein Objekt je Suchknoten gegen eine Struct-Kopie.</dd></div>
       </dl>
     </div>
   </article>
@@ -519,7 +520,7 @@ code {
       <dl>
         <div><dt>Symptom</dt><dd>Dieselbe Binärdatei lieferte 50, 59 und 62 µs in drei aufeinanderfolgenden Läufen. Auf dieser Grundlage war die Frage aus SOLV-02 nicht zu beantworten.</dd></div>
         <div><dt>Ursache</dt><dd>Zu wenige Wiederholungen und Konkurrenz durch andere Prozesse — im Hintergrund liefen Downloads.</dd></div>
-        <div><dt>Lösung</dt><dd>20 000 statt 1 000 Durchläufe, gestartet mit erhöhter Prozesspriorität. Danach reproduzierbar 32,0 µs beziehungsweise 3,76 ms für das schwerste Rätsel.</dd></div>
+        <div><dt>Lösung</dt><dd>20 000 statt 1 000 Durchläufe, gestartet mit erhöhter Prozesspriorität. Danach reproduzierbar 32,0 µs beziehungsweise 3,76 ms für das schwerste Rätsel. Dieselbe Messung ergibt heute 27,5 µs und 2,8 ms — der spezialisierte 16×16-Kern ist seither unverändert, gemessen wird mit einem neueren Go.</dd></div>
       </dl>
     </div>
   </article>
