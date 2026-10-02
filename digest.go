@@ -82,14 +82,24 @@ func digestVariant(text string) *variant {
 	case len(v.blocks) > 16:
 		v.builderr = fmt.Errorf("digest: %d blocks, at most 16 fit in a bitmask", len(v.blocks))
 	}
+	if v.builderr != nil {
+		return v
+	}
+	// Codes are interchangeable, any of them may go into any block, so
+	// every code and every block must have the length of the first code.
+	// placeCode and codeFits index the code over the block's cells.
+	for i, c := range v.codes {
+		if len(c) != len(v.codes[0]) {
+			v.builderr = fmt.Errorf("digest: code %d is %d long, code 1 is %d long",
+				i+1, len(c), len(v.codes[0]))
+			return v
+		}
+	}
 	for i, b := range v.blocks {
-		if len(v.codes) > i && len(b) != len(v.codes[i]) {
-			// only a length mismatch of the whole set matters; codes are
-			// interchangeable, so compare against the first block
-			if len(b) != len(v.codes[0]) {
-				v.builderr = fmt.Errorf("digest: block %d holds %d cells, the codes are %d long",
-					i+1, len(b), len(v.codes[0]))
-			}
+		if len(b) != len(v.codes[0]) {
+			v.builderr = fmt.Errorf("digest: block %d holds %d cells, the codes are %d long",
+				i+1, len(b), len(v.codes[0]))
+			return v
 		}
 	}
 	return v

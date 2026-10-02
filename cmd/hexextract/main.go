@@ -552,6 +552,14 @@ func maskFromImage(imgPath string, dpi int, solBox *ptRect, deep bool) (*detecti
 	return det, err
 }
 
+// Clue range a sparse lattice must fall into to count as a puzzle. The
+// upper bound is explained in detectLattice: past it, the lattice is a
+// faintly printed solution grid. Every pass applies the same bounds.
+const (
+	minPuzzleClues = 60
+	maxPuzzleClues = 160
+)
+
 func detectLattice(bm *bitmap, dpi int, solBox *ptRect, skew float64) (*detection, error) {
 	// the printed solution grid's position is known exactly from the
 	// PDF text; windows overlapping it are never the puzzle
@@ -615,7 +623,7 @@ func detectLattice(bm *bitmap, dpi int, solBox *ptRect, skew float64) (*detectio
 		// matches the printed one. The real range across every verified
 		// Elektor puzzle is 104 to 144 clues, so anything past 160 is a
 		// solution grid, not a puzzle.
-		if m.filled < 60 || m.filled > 160 {
+		if m.filled < minPuzzleClues || m.filled > maxPuzzleClues {
 			return
 		}
 		if !plausibleMask(m) {
@@ -800,7 +808,7 @@ func detectLattice(bm *bitmap, dpi int, solBox *ptRect, skew float64) (*detectio
 					continue
 				}
 				m := probeCells(bm, vg, hg)
-				if m.filled < 60 || m.filled > 200 || !plausibleMask(m) {
+				if m.filled < minPuzzleClues || m.filled > maxPuzzleClues || !plausibleMask(m) {
 					continue
 				}
 				bestScore = s
@@ -1217,16 +1225,23 @@ func chain(outDir, solver string) error {
 	sols := loadSet("_prevsolution.txt")
 	ocrs := loadSet("_ocr.txt")
 
+	// the solver's input files go here, never into the corpus directory,
+	// where an interrupted run would leave them behind
+	var tmpDir string
+	if solver != "" {
+		d, err := os.MkdirTemp("", "hexchain")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(d)
+		tmpDir = d
+	}
+
 	// OCR'd solutions (scanned issues) may carry misread characters.
 	// Those break the hexadoku property, so the affected cells can be
 	// blanked and recomputed by the solver - provably correct whenever
 	// the remainder is uniquely solvable.
 	if solver != "" {
-		tmpDir, err := os.MkdirTemp("", "hexrepair")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(tmpDir)
 		repaired, dropped := 0, 0
 		for k, g := range sols {
 			fixed, n, err := repairSolution(g, solver, tmpDir)
@@ -1330,8 +1345,15 @@ func chain(outDir, solver string) error {
 		for _, l := range lags {
 			cnt[l]++
 		}
-		for l, c := range cnt {
-			if c > cnt[lagMode] {
+		// in ascending order, so a tie goes to the shortest lag and not
+		// to whichever the map iteration happens to visit first
+		order := make([]int, 0, len(cnt))
+		for l := range cnt {
+			order = append(order, l)
+		}
+		sort.Ints(order)
+		for _, l := range order {
+			if c := cnt[l]; c > cnt[lagMode] {
 				lagMode = l
 			}
 		}
@@ -1395,7 +1417,7 @@ func chain(outDir, solver string) error {
 			}
 			solKey = ""
 			for _, c := range cands {
-				if puzzleIsUnique(buildPuzzle(mask, sols[c]), solver, outDir) {
+				if puzzleIsUnique(buildPuzzle(mask, sols[c]), solver, tmpDir) {
 					solKey = c
 					note = fmt.Sprintf("digits from %s_prevsolution (pairing confirmed by unique solvability)", c)
 					break

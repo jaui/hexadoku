@@ -358,6 +358,17 @@ const defaultPuzzle = "E......A...6.F8..65...E.18.F.0.A3.7B..65.D...2..8....." +
 
 var compact bool // -compact: print only the solution in compact form
 
+// warn prints a finding the caller asked for, such as a second solution.
+// With -compact the standard output holds the grid alone, so the finding
+// goes to standard error there instead of being left out.
+func warn(name, msg string) {
+	if compact {
+		fmt.Fprintf(os.Stderr, "%s: %s\n", name, msg)
+	} else {
+		fmt.Println(msg)
+	}
+}
+
 func run(name, text string, bench int, checkUnique bool) bool {
 	// alphanumski or alphasudoku? Their alphabets do not fit a uint16, so
 	// they have a core of their own; the cell count cannot detect them
@@ -427,16 +438,19 @@ func run(name, text string, bench int, checkUnique bool) bool {
 	}
 	if compact {
 		fmt.Print(work.Compact())
-		return true
+	} else {
+		fmt.Printf("%s\nsolved in %v, %d branch nodes\n", &work, elapsed, nodes)
 	}
-	fmt.Printf("%s\nsolved in %v, %d branch nodes\n", &work, elapsed, nodes)
 
 	if checkUnique {
 		if nsol > 1 {
-			fmt.Println("warning: solution is not unique")
-		} else {
+			warn(name, "warning: solution is not unique")
+		} else if !compact {
 			fmt.Println("solution is unique")
 		}
+	}
+	if compact {
+		return true
 	}
 
 	if bench > 0 {

@@ -103,36 +103,39 @@ func runWide(name string, v *wideVariant, text string, bench int, checkUnique bo
 		return false
 	}
 	fmt.Print(v.render(&work))
-	if compact {
-		return true
+	if !compact {
+		fmt.Printf("solved in %v, %d branch nodes\n", elapsed, nodes)
 	}
-	fmt.Printf("solved in %v, %d branch nodes\n", elapsed, nodes)
 
 	if len(v.grey) > 0 {
 		got := v.greyString(&work)
 		switch {
-		case v.greyCode == "":
-			fmt.Printf("grey cells %s give %s\n", v.greyText, got)
-		case got == v.greyCode:
-			fmt.Printf("grey cells %s give %s, the code the magazine announced\n",
-				v.greyText, got)
-		default:
+		case got != v.greyCode && v.greyCode != "":
 			fmt.Fprintf(os.Stderr, "%s: grey cells %s give %s, but the header claims "+
 				"the announced code is %s\n", name, v.greyText, got, v.greyCode)
 			return false
+		case compact:
+		case v.greyCode == "":
+			fmt.Printf("grey cells %s give %s\n", v.greyText, got)
+		default:
+			fmt.Printf("grey cells %s give %s, the code the magazine announced\n",
+				v.greyText, got)
 		}
 	}
 
 	if checkUnique {
 		if nsol > 1 {
-			fmt.Println("warning: solution is not unique")
+			warn(name, "warning: solution is not unique")
 			if len(v.grey) > 0 && v.greyPinned(g, &work) {
-				fmt.Println("the grey cells are the same in every solution, " +
+				warn(name, "the grey cells are the same in every solution, "+
 					"so the answer is unambiguous")
 			}
-		} else {
+		} else if !compact {
 			fmt.Println("solution is unique")
 		}
+	}
+	if compact {
+		return true
 	}
 
 	if bench > 0 {

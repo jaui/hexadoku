@@ -199,11 +199,39 @@ func variantForText(text string) *variant {
 		v.readGrey(text)
 		return v
 	}
-	v := variantFor(countAllTokens(text))
+	total := countAllTokens(text)
+	if severalPlainGrids(text, total) {
+		return nil
+	}
+	v := variantFor(total)
 	if v != nil {
 		v.readGrey(text)
 	}
 	return v
+}
+
+// severalPlainGrids reports whether a text holds nothing but two or more
+// plain sudoku or hexadoku grids, one per line or separated by blank
+// lines. Their cells can add up to a layout's count - three hexadokus
+// make the 768 of the hexamurai plus, six the 1536 of the hexadocube -
+// so for them the count must not decide.
+func severalPlainGrids(text string, total int) bool {
+	lines, n := 0, 0
+	for _, l := range strings.Split(stripComments(text), "\n") {
+		if c := countTokens(l); c == 81 || c == maxCells {
+			lines++
+			n += c
+		}
+	}
+	if lines > 1 && n == total {
+		return true
+	}
+	blocks := splitBlocks(text)
+	n = 0
+	for _, b := range blocks {
+		n += countAllTokens(b)
+	}
+	return len(blocks) > 1 && n == total
 }
 
 // countAllTokens counts the puzzle cells in a whole text.
@@ -247,11 +275,10 @@ func runVariant(name string, v *variant, text string, bench int, checkUnique boo
 		return false
 	}
 	fmt.Print(v.render(&work))
-	if compact {
-		return true
+	if !compact {
+		fmt.Printf("solved in %v, %d branch nodes\n", elapsed, nodes)
 	}
-	fmt.Printf("solved in %v, %d branch nodes\n", elapsed, nodes)
-	if len(v.blocks) > 0 {
+	if len(v.blocks) > 0 && !compact {
 		fmt.Println("blocks and the codes they took:")
 		for b, c := range v.assignmentOf(&work) {
 			k := v.blocks[b][0]
@@ -267,28 +294,32 @@ func runVariant(name string, v *variant, text string, bench int, checkUnique boo
 	if len(v.grey) > 0 {
 		got := v.greyString(&work)
 		switch {
-		case v.greyCode == "":
-			fmt.Printf("grey cells %s give %s\n", v.greyText, got)
-		case got == v.greyCode:
-			fmt.Printf("grey cells %s give %s, the code the magazine announced\n",
-				v.greyText, got)
-		default:
+		case got != v.greyCode && v.greyCode != "":
 			fmt.Fprintf(os.Stderr, "%s: grey cells %s give %s, but the header claims "+
 				"the announced code is %s\n", name, v.greyText, got, v.greyCode)
 			return false
+		case compact:
+		case v.greyCode == "":
+			fmt.Printf("grey cells %s give %s\n", v.greyText, got)
+		default:
+			fmt.Printf("grey cells %s give %s, the code the magazine announced\n",
+				v.greyText, got)
 		}
 	}
 
 	if checkUnique {
 		if nsol > 1 {
-			fmt.Println("warning: solution is not unique")
+			warn(name, "warning: solution is not unique")
 			if len(v.grey) > 0 && v.greyPinned(g, &work) {
-				fmt.Println("the grey cells are the same in every solution, " +
+				warn(name, "the grey cells are the same in every solution, "+
 					"so the answer is unambiguous")
 			}
-		} else {
+		} else if !compact {
 			fmt.Println("solution is unique")
 		}
+	}
+	if compact {
+		return true
 	}
 
 	if bench > 0 {

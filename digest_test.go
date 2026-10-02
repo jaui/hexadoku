@@ -102,6 +102,9 @@ func TestDigestRejectsBrokenHeader(t *testing.T) {
 		{"block outside", "# variant: digest\n# codes: 4395C\n# block: r1c14-c18\n", "not inside"},
 		{"bad code", "# variant: digest\n# codes: 4395Z\n# block: r1c1-c5\n", "not a hexadecimal"},
 		{"wrong length", "# variant: digest\n# codes: 4395C\n# block: r1c1-c4\n", "4 cells"},
+		{"later code short", "# variant: digest\n# codes: 4395C 3097\n# block: r1c1-c5\n# block: r2c1-c5\n", "code 2 is 4 long"},
+		{"later code long", "# variant: digest\n# codes: 4395C 3097DA\n# block: r1c1-c5\n# block: r2c1-c5\n", "code 2 is 6 long"},
+		{"later block short", "# variant: digest\n# codes: 4395C 3097D\n# block: r1c1-c5\n# block: r2c1-c4\n", "block 2 holds 4"},
 	} {
 		v := variantForText(tc.header + blank)
 		if v == nil {

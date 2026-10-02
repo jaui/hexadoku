@@ -264,6 +264,9 @@ func (v *variant) parse(text string) (*gboard, error) {
 		if row >= v.height {
 			return nil, fmt.Errorf("%s: more than %d grid lines", v.name, v.height)
 		}
+		// every raster position of the row must be written, '.' for an
+		// empty cell; a short line would otherwise leave cells blank
+		seen := 0
 		for c := 0; c < len(line); c++ {
 			t := valueOf(v.nvals, line[c])
 			if t == chNone {
@@ -277,6 +280,7 @@ func (v *variant) parse(text string) (*gboard, error) {
 				return nil, fmt.Errorf("%s: character %q at line %d column %d lies outside every grid",
 					v.name, line[c], row+1, c+1)
 			}
+			seen++
 			if t == chEmpty {
 				continue
 			}
@@ -284,7 +288,21 @@ func (v *variant) parse(text string) (*gboard, error) {
 				return nil, err
 			}
 		}
+		want := 0
+		for c := 0; c < v.width; c++ {
+			if v.cellAt(row, c) >= 0 {
+				want++
+			}
+		}
+		if seen != want {
+			return nil, fmt.Errorf("%s: line %d holds %d cells, the raster has %d there",
+				v.name, row+1, seen, want)
+		}
 		row++
+	}
+	// a missing line at the end would leave a whole row of cells blank
+	if row != v.height {
+		return nil, fmt.Errorf("%s: %d grid lines, want %d", v.name, row, v.height)
 	}
 	return g, nil
 }
