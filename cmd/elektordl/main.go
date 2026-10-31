@@ -56,6 +56,10 @@ func main() {
 	dry := flag.Bool("dry", false, "only list what would be downloaded")
 	workers := flag.Int("j", 3, "parallel downloads")
 	flag.Parse()
+	if *workers < 1 {
+		fmt.Fprintln(os.Stderr, "-j must be at least 1")
+		os.Exit(2)
+	}
 
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -87,6 +91,10 @@ func main() {
 				if y := fileYear(f.Name); y < *from || y > *to {
 					continue
 				}
+			}
+			if !safeName(f.Name) {
+				fmt.Fprintf(os.Stderr, "%s: unsafe file name %q\n", item, f.Name)
+				os.Exit(1)
 			}
 			size, _ := strconv.ParseInt(f.Size, 10, 64)
 			if st, err := os.Stat(filepath.Join(*dir, f.Name)); err == nil && st.Size() == size && size > 0 {
@@ -142,6 +150,9 @@ func main() {
 }
 
 func download(dir string, j job) error {
+	if !safeName(j.name) {
+		return fmt.Errorf("unsafe file name %q", j.name)
+	}
 	u := "https://archive.org/download/" + url.PathEscape(j.item) + "/" + url.PathEscape(j.name)
 	resp, err := http.Get(u)
 	if err != nil {
@@ -165,4 +176,10 @@ func download(dir string, j job) error {
 		return err
 	}
 	return os.Rename(tmp, filepath.Join(dir, j.name))
+}
+
+// Archive metadata is untrusted; only one ordinary filename may be written.
+func safeName(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		!strings.ContainsAny(name, `/\:`) && filepath.Base(name) == name
 }
