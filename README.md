@@ -168,8 +168,12 @@ breaking a rule.
 
     go build -o muraiextract.exe ./cmd/muraiextract
     muraiextract.exe -pdftotext <poppler>\pdftotext.exe -page 124 ^
-                     -solver hexadoku.exe -o puzzles\elektor\2009-07_08.txt ^
+                     -solver .\hexadoku.exe -force ^
+                     -o puzzles\elektor\2009-07_08.txt ^
                      elektor_pdfs\Elektornonlinear.ir2009-07_08.pdf
+
+`muraiextract`, `alphaextract` and `cubeextract` only replace a file that
+exists when `-force` is given; without it they refuse and leave it alone.
 
 Reading the glyphs and fitting the lattice are shared with
 `cmd/alphaextract`, which does the same for the three wide puzzles below;
@@ -342,13 +346,15 @@ per page, joined left to right, and the halves need not be equal:
 
     go build -o alphaextract.exe ./cmd/alphaextract
     alphaextract.exe -pdftotext <poppler>\pdftotext.exe -variant alphasudoku ^
-                     -page 118 -o puzzles\elektor\2008-07_08.txt ^
+                     -page 118 -force -o puzzles\elektor\2008-07_08.txt ^
                      elektor_pdfs\Elektornonlinear.ir2008-07_08.pdf
     alphaextract.exe -pdftotext <poppler>\pdftotext.exe -variant alphanumski ^
-                     -page 140 -page2 141 -o puzzles\elektor\2007-07_08.txt ^
+                     -page 140 -page2 141 -force ^
+                     -o puzzles\elektor\2007-07_08.txt ^
                      elektor_pdfs\Elektornonlinear.ir2007-07_08.pdf
     alphaextract.exe -pdftotext <poppler>\pdftotext.exe -variant alfadoku ^
-                     -page 131 -page2 132 -o puzzles\elektor\2006-07_08.txt ^
+                     -page 131 -page2 132 -force ^
+                     -o puzzles\elektor\2006-07_08.txt ^
                      elektor_pdfs\Elektuur2006-07_08.pdf
 
 Note that `-gen` does not produce these. For the AlphaSudoku a random
@@ -360,13 +366,14 @@ makes the puzzle easy to solve makes a grid hard to invent.
 Build and test
 --------------
 
-Requires Go (any recent version, amd64 recommended). There are no external
-modules — the project is standard library only, so `go build` works
-offline.
+Requires Go 1.26.7 or newer, as `go.mod` says (amd64 recommended). There
+are no external modules — the project is standard library only, so with
+such a version `go build` works offline. An older one, from Go 1.21 on,
+tries to download the matching toolchain first.
 
     go build -o hexadoku.exe .
     go vet ./...
-    go test ./...                      # ~70 s, mostly the three wide puzzles
+    go test ./...                      # a minute or two, mostly the three wide puzzles
     go test -run TestPentaSolve .      # a single test
     go test -bench . -run '^$' .       # the two core benchmarks
 
@@ -398,6 +405,8 @@ Usage
     hexadoku.exe                       solve the built-in Elektor puzzle
     hexadoku.exe puzzles\extra3.txt    solve puzzle file(s)
     hexadoku.exe -unique file          also check solution uniqueness
+    hexadoku.exe -compact file         print only the solution grids
+    hexadoku.exe -timeout 60 file      give up on a puzzle after 60 seconds
     hexadoku.exe -bench 1000 file      timing statistics
     hexadoku.exe -gen 16 -count 3      generate minimal hexadoku puzzles
     hexadoku.exe -gen 9 -tries 300     generate hard minimal sudokus
@@ -406,6 +415,19 @@ Usage
     hexadoku.exe -gen penta            generate an EUC penta-hexadoku
     hexadoku.exe -gen hexadocube       generate a hexadocube
 
+`-timeout` is off by default. It covers solving a puzzle and the proof
+asked for with `-unique`; whatever was found until then is still printed.
+With `-compact` a blank line separates the solutions of several puzzles;
+everything but the grids goes to standard error. `-bench` also works for a
+collection with one puzzle per line.
+
+| exit code | meaning |
+| --- | --- |
+| 0 | every puzzle solved |
+| 1 | an unreadable or damaged file, no solution, or a prize code that does not match |
+| 2 | wrong options |
+| 3 | `-timeout` struck, and nothing worse happened |
+
 Puzzle file format (auto-detected):
 
 - 16x16: hex digits `0-9a-fA-F`, empty cells `.` `*` `_`, other
@@ -413,28 +435,40 @@ Puzzle file format (auto-detected):
 - 9x9: digits `1-9`, empty cells `0` `.` `*` `_` (81 cells total)
 - collections: one complete puzzle per line (e.g. Norvig's `top95.txt`)
 - 16x16 letter format `a-p` (some puzzle collections) is auto-detected
-- samurai: 1216 cells (hexamurai) or 369 cells (9x9 samurai) on a
-  character raster, blanks between the grids
-- hexadocube: 1536 characters on a 64x48 raster — six 16x16 faces, the
-  shared cells drawn once per face
+- the multi-grid layouts, on a character raster with blanks between the
+  grids, by their number of cells: `samurai` 369, `hexamurai-plus` 768,
+  `hexamurai` (the pinwheel) 1088, `hexa-samurai` 1216 and `hexadocube`
+  1536 — six 16x16 faces on a 64x48 raster, the shared cells drawn once
+  per face
+- several puzzles may share a file, separated by blank lines; a header
+  belongs to the puzzle below it. A damaged puzzle is reported with its
+  number and the others are still solved
 - a `# variant: <name>` header line overrides the cell count, which is
   what tells an `euc-penta-hexadoku` from the `hexamurai` it shares its
   geometry with (`hexamurai`, `hexamurai-plus`, `samurai`,
-  `hexa-samurai`, `penta-hexadoku`, `hexadocube`, `digest`)
+  `hexa-samurai`, `penta-hexadoku`, `hexadocube`, `digest`; `hexadoku`
+  and `sudoku` name the plain grids). An unknown name is an error. Like
+  the other headers it counts only at the start of a comment line, and
+  `-gen` writes it before every multi-grid puzzle
 - `digest` additionally reads `# codes:` and `# block: r<row>c<a>-c<b>`
   lines from the same header
 - `alphanumski` (36 lines of 36 characters over `0-9A-Z`),
   `alphasudoku` (25 over `1-9A-P`) and `alfadoku` (25 over `A-Y`) *must*
   be named in the header — their alphabets are wider than the cell
-  counter understands. They also read
-  `# grey: r<row>c<a>-c<b>` for the answer cells (repeatable) and an
-  optional `# code:` claim, which the solver verifies against them
+  counter understands
+- `# grey: r<row>c<a>-c<b>` names the answer cells (repeatable) and the
+  optional `# code:`, in upper or lower case, the claim the solver
+  verifies against them. Both work for every layout, but not in a
+  collection with one puzzle per line
+- a UTF-8 byte order mark is skipped; a byte that is not UTF-8 counts as `?`
 
 The generator (`-gen`) produces *minimal* puzzles: clues are removed in
 random order while the solution stays unique, so in the result removing
-any single clue would lose uniqueness. `-tries N` generates N candidates
-and keeps the hardest (measured in branch nodes); `-seed` makes runs
-reproducible.
+any single clue would lose uniqueness. For the multi-grid layouts that
+holds only up to a budget of 20000 branch nodes per clue: a clue whose
+removal cannot be judged within it stays in, so it may be redundant.
+`-tries N` generates N candidates of a plain 9x9 or 16x16 puzzle and keeps
+the hardest (measured in branch nodes); `-seed` makes runs reproducible.
 
 Puzzles
 -------
@@ -484,7 +518,7 @@ solution as *text*, so extraction works in two phases:
     hexextract.exe -pdftoppm <poppler>\pdftoppm.exe ^
                    -tesseract "C:\Program Files\Tesseract-OCR\tesseract.exe" ^
                    "elektor_pdfs\*.pdf"     # phase A, per issue
-    hexextract.exe -chain                   # phase B, build puzzles
+    hexextract.exe -chain -solver .\hexadoku.exe   # phase B, build puzzles
 
 Phase A finds the Hexadoku page, renders it (poppler pdftoppm) and
 detects the 17x17 grid lines geometrically, storing which cells carry a
@@ -500,6 +534,12 @@ bowed that no single angle squares them, and `-page N` to work from a
 page identified elsewhere. Each of those was its own failure with its own
 symptom, worked through in
 [`docs/werkstattbericht.html`](docs/werkstattbericht.html).
+
+A new run replaces the results of an earlier one for the same issue, but
+only those `hexextract` wrote itself and only once the new ones exist. An
+issue that fails is reported and makes the exit code 1. `-chain` starts
+the solver once before it touches any puzzle; if that fails, nothing is
+changed.
 
 Phase B pairs each mask with the solution that belongs to it. Elektor
 prints a puzzle's solution about two issues later, but the lag varies,

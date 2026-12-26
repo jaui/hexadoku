@@ -15,7 +15,9 @@
 // to two faces at once.
 //
 //	cubeextract.exe -pdftotext <poppler>\pdftotext.exe -page 60 -page2 61 ^
-//	                -o puzzles\elektor\2010-7_8.txt elektor_pdfs\Elektuur2010-07_08.pdf
+//	                -force -o puzzles\elektor\2010-7_8.txt elektor_pdfs\Elektuur2010-07_08.pdf
+//
+// Without -force a file that exists is left alone.
 //
 // The output is the 64x48 raster hexadocubeVariant reads - the net four
 // faces wide and three tall, blanks where the net has no face.
@@ -53,7 +55,7 @@ func main() {
 	pdftotext := flag.String("pdftotext", "pdftotext", "path to poppler's pdftotext")
 	page := flag.Int("page", 0, "left page of the spread")
 	page2 := flag.Int("page2", 0, "right page of the spread")
-	out := flag.String("o", "", "write the puzzle here (default: stdout)")
+	out := pdftext.OutputFlags()
 	verbose := flag.Bool("v", false, "report the fitted lattices")
 	flag.Parse()
 	if flag.NArg() != 1 || *page == 0 || *page2 == 0 {
@@ -61,13 +63,13 @@ func main() {
 		flag.PrintDefaults()
 		os.Exit(2)
 	}
-	if err := run(*pdftotext, flag.Arg(0), []int{*page, *page2}, *out, *verbose); err != nil {
+	if err := run(*pdftotext, flag.Arg(0), []int{*page, *page2}, out, *verbose); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(pdftotext, path string, pages []int, out string, verbose bool) error {
+func run(pdftotext, path string, pages []int, out pdftext.Output, verbose bool) error {
 	width, height := 4*n, 3*n
 	raster := make([][]byte, height)
 	for r := range raster {
@@ -114,11 +116,7 @@ func run(pdftotext, path string, pages []int, out string, verbose bool) error {
 		sb.Write(row)
 		sb.WriteByte('\n')
 	}
-	if out == "" {
-		fmt.Print(sb.String())
-		return nil
-	}
-	return os.WriteFile(out, []byte(sb.String()), 0o644)
+	return out.Write(sb.String())
 }
 
 // onFace reports whether raster position (r, c) lies on one of the six

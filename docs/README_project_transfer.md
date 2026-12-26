@@ -130,11 +130,11 @@ werden:
 
 | Datei | Zeile | Inhalt |
 | --- | --- | --- |
-| `crops.ps1` | 8 | `$pp` — pdftoppm |
-| `extract_batch.ps1` | 11 | `$pp` — pdftoppm |
-| `extract_batch.ps1` | 12 | `$tess` — tesseract |
+| `crops.ps1` | 9 | `$pp` — pdftoppm |
+| `extract_batch.ps1` | 12 | `$pp` — pdftoppm |
+| `extract_batch.ps1` | 13 | `$tess` — tesseract |
 
-Dazu das Beispiel in `README.md` Zeile 523, kosmetisch. Im Go-Code steht
+Dazu das Beispiel mit `-tesseract` in `README.md`, kosmetisch. Im Go-Code steht
 kein absoluter Pfad.
 
 Auf der ersten Zielmaschine waren die beiden Poppler-Pfade zufällig schon
@@ -187,7 +187,7 @@ laufen ohne sie.
 
 | Schritt | erwartete Ausgabe | i7-1365U | 5600X |
 | --- | --- | --- | --- |
-| `go test ./...` | `ok hexadoku`, die `cmd/*` ohne Testdateien | 69 s | 80,9 s |
+| `go test ./...` | `ok` für `hexadoku`, `cmd/elektordl`, `cmd/hexextract`, `internal/pdftext` und `internal/solver` | 69 s | 80,9 s |
 | `.\hexadoku.exe` | `solved in ..., 10 branch nodes` | < 1 s | < 1 s |
 | `.\validate_elektor.ps1` | `85 verified, 22 unverified, 0 fail, 2 special format` | 18,5 s | 19,1 s |
 
@@ -201,9 +201,8 @@ abgenommen.
 
 Die Erwartung, die Testsuite werde auf sechs echten Kernen spürbar
 schneller als auf dem 2P/8E-Notebook, hat sich **nicht** bestätigt: sie
-dauert dort 80,9 s gegen 69 s. Die drei breiten Rätsel laufen zwar als
-parallele Subtests, aber jedes einzelne ist single-thread-gebunden, und
-genau die dominieren die Laufzeit. Mehr Kerne helfen diesem Projekt
+dauert dort 80,9 s gegen 69 s. Jedes Rätsel ist single-thread-gebunden, und
+die drei breiten dominieren die Laufzeit. Mehr Kerne helfen diesem Projekt
 nirgends; es zählt allein die Einzelkernleistung.
 
 
@@ -262,7 +261,7 @@ Textänderung, im Zweifel nach der Zahl selbst greppen:
 
 | Datei | Zeile(n) |
 | --- | --- |
-| `README.md` | 70–71, 80–81, 96–97, 139, 155, 209, 243, 369 |
+| `README.md` | 70–71, 80–81, 96–97, 139, 155, 213, 247, 376 |
 | `docs/hexamurai.html` | 97, 100, Kolophon (220) |
 | `docs/suchbaum.html` | 686, 693, 700–711 |
 | `docs/hexadocube.html` | 247, Kolophon (268–269) |

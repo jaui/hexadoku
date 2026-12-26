@@ -11,11 +11,13 @@
 // left to right:
 //
 //	alphaextract.exe -variant alphanumski -page 140 -page2 141 ^
-//	                 -o puzzles\elektor\2007-07_08.txt ^
+//	                 -force -o puzzles\elektor\2007-07_08.txt ^
 //	                 elektor_pdfs\Elektornonlinear.ir2007-07_08.pdf
 //	alphaextract.exe -variant alphasudoku -page 118 ^
-//	                 -o puzzles\elektor\2008-07_08.txt ^
+//	                 -force -o puzzles\elektor\2008-07_08.txt ^
 //	                 elektor_pdfs\Elektornonlinear.ir2008-07_08.pdf
+//
+// Without -force a file that exists is left alone.
 //
 // Glyphs are accepted by shape only - any digit or capital letter - and
 // never checked against the alphabet of the puzzle. Over-accepting is
@@ -58,7 +60,7 @@ func main() {
 	variant := flag.String("variant", "", "alphanumski, alphasudoku or alfadoku")
 	page := flag.Int("page", 0, "page holding the puzzle, or its left half")
 	page2 := flag.Int("page2", 0, "page holding the right half, for a puzzle across a double page")
-	out := flag.String("o", "", "write the puzzle here (default: stdout)")
+	out := pdftext.OutputFlags()
 	verbose := flag.Bool("v", false, "report the fitted lattices")
 	flag.Parse()
 
@@ -68,13 +70,13 @@ func main() {
 		flag.PrintDefaults()
 		os.Exit(2)
 	}
-	if err := run(*pdftotext, flag.Arg(0), sp, *page, *page2, *out, *verbose); err != nil {
+	if err := run(*pdftotext, flag.Arg(0), sp, *page, *page2, out, *verbose); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(pdftotext, path string, sp spec, page, page2 int, out string, verbose bool) error {
+func run(pdftotext, path string, sp spec, page, page2 int, out pdftext.Output, verbose bool) error {
 	pages := []int{page}
 	if page2 != 0 {
 		pages = append(pages, page2)
@@ -113,11 +115,7 @@ func run(pdftotext, path string, sp spec, page, page2 int, out string, verbose b
 		sb.WriteByte('\n')
 	}
 
-	if out == "" {
-		fmt.Print(sb.String())
-		return nil
-	}
-	return os.WriteFile(out, []byte(sb.String()), 0o644)
+	return out.Write(sb.String())
 }
 
 func pageList(pages []int) string {

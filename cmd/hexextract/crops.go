@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -21,10 +22,9 @@ func writeCrop(det *detection, path string, bands int) error {
 	if x1 > bm.w {
 		x1 = bm.w
 	}
-	rowsPer := 16 / bands
 	for b := 0; b < bands; b++ {
-		y0 := int(hg[b*rowsPer]) - 3
-		y1 := int(hg[(b+1)*rowsPer]) + 4
+		y0 := int(hg[b*16/bands]) - 3
+		y1 := int(hg[(b+1)*16/bands]) + 4
 		if y0 < 0 {
 			y0 = 0
 		}
@@ -76,20 +76,24 @@ func exportCrops(pdfPath string, page int, pdftoppm, pdftotext, outDir string, d
 		if werr != nil {
 			return fmt.Errorf("cannot auto-detect page: %v", werr)
 		}
-		for i, words := range pages {
+		// from the back, as in processPDF: the contents page up front names
+		// the puzzle too, and one of its tables can pass for a lattice
+		for i, words := range slices.Backward(pages) {
 			var all strings.Builder
 			for _, w := range words {
 				all.WriteString(w.s)
 			}
 			if strings.Contains(strings.ToLower(all.String()), "hexadoku") {
-				if img, err := renderPage(pdftoppm, pdfPath, i+1, 100, tmpDir); err == nil {
-					_, sb := solutionFromWords(words)
-					_, merr := maskFromImage(img, 100, sb, false)
-					os.Remove(img)
-					if merr == nil {
-						page = i + 1
-						break
-					}
+				img, err := renderPage(pdftoppm, pdfPath, i+1, 100, tmpDir)
+				if err != nil {
+					return fmt.Errorf("cannot auto-detect page: %w", reportRender(issueKey(pdfPath), i+1, err))
+				}
+				_, sb := solutionFromWords(words)
+				_, merr := maskFromImage(img, 100, sb, false)
+				os.Remove(img)
+				if merr == nil {
+					page = i + 1
+					break
 				}
 			}
 		}
@@ -98,7 +102,10 @@ func exportCrops(pdfPath string, page int, pdftoppm, pdftotext, outDir string, d
 		}
 		fmt.Printf("auto-detected hexadoku on page %d\n", page)
 	}
-	if werr == nil && page-1 < len(pages) {
+	if werr == nil {
+		if err := checkPage(page, len(pages)); err != nil {
+			return err
+		}
 		_, solBox = solutionFromWords(pages[page-1])
 	}
 

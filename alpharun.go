@@ -35,19 +35,11 @@ var wideVariants = map[string]func() *wideVariant{
 // with its grey cells read from the same header, or nil.
 func wideVariantForText(text string) *wideVariant {
 	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "#") {
+		name := variantName(line)
+		if name == "" {
 			continue
 		}
-		_, rest, ok := strings.Cut(line, "variant:")
-		if !ok {
-			continue
-		}
-		fields := strings.Fields(rest)
-		if len(fields) == 0 {
-			continue
-		}
-		build, ok := wideVariants[strings.ToLower(fields[0])]
+		build, ok := wideVariants[name]
 		if !ok {
 			return nil
 		}
@@ -71,11 +63,11 @@ func (v *wideVariant) readGrey(text string) {
 
 // runWide is runVariant for the wide core: same report, plus the grey
 // cells and the check against the announced code.
-func runWide(name string, v *wideVariant, text string, bench int, checkUnique bool) bool {
+func runWide(name string, v *wideVariant, text string, bench int, checkUnique bool) outcome {
 	g, err := v.parse(text)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
-		return false
+		return failed
 	}
 	if !compact {
 		fmt.Printf("=== %s (%s, %dx%d over %d values, %d clues)\n%s\n",
@@ -84,7 +76,7 @@ func runWide(name string, v *wideVariant, text string, bench int, checkUnique bo
 
 	// with -unique the uniqueness proof finds the solution on its way,
 	// so the tree is searched once and not twice (see count)
-	nodes = 0
+	startClock()
 	work := *g
 	start := time.Now()
 	var ok bool
@@ -99,54 +91,19 @@ func runWide(name string, v *wideVariant, text string, bench int, checkUnique bo
 	elapsed := time.Since(start)
 
 	if !ok {
-		fmt.Printf("no solution (%v, %d branch nodes)\n\n", elapsed, nodes)
-		return false
+		return reportUnsolved(name, elapsed)
 	}
-	fmt.Print(v.render(&work))
-	if !compact {
+	if compact {
+		printCompact(v.render(&work))
+	} else {
+		fmt.Print(v.render(&work))
 		fmt.Printf("solved in %v, %d branch nodes\n", elapsed, nodes)
 	}
 
-	if len(v.grey) > 0 {
-		got := v.greyString(&work)
-		switch {
-		case got != v.greyCode && v.greyCode != "":
-			fmt.Fprintf(os.Stderr, "%s: grey cells %s give %s, but the header claims "+
-				"the announced code is %s\n", name, v.greyText, got, v.greyCode)
-			return false
-		case compact:
-		case v.greyCode == "":
-			fmt.Printf("grey cells %s give %s\n", v.greyText, got)
-		default:
-			fmt.Printf("grey cells %s give %s, the code the magazine announced\n",
-				v.greyText, got)
-		}
-	}
-
-	if checkUnique {
-		if nsol > 1 {
-			warn(name, "warning: solution is not unique")
-			if len(v.grey) > 0 && v.greyPinned(g, &work) {
-				warn(name, "the grey cells are the same in every solution, "+
-					"so the answer is unambiguous")
-			}
-		} else if !compact {
-			fmt.Println("solution is unique")
-		}
-	}
-	if compact {
-		return true
-	}
-
-	if bench > 0 {
-		start = time.Now()
-		for i := 0; i < bench; i++ {
-			work = *g
-			v.solve(&work)
-		}
-		elapsed = time.Since(start)
-		fmt.Printf("bench: %d runs, %v total, %v per solve\n", bench, elapsed, elapsed/time.Duration(bench))
-	}
-	fmt.Println()
-	return true
+	grey := greyCells{v.greyText, v.greyCode, v.greyString(&work),
+		func() bool { return v.greyPinned(g, &work) }}
+	return reportSolution(name, grey, checkUnique, nsol, bench, func() {
+		work := *g
+		v.solve(&work)
+	})
 }

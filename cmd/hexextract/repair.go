@@ -1,13 +1,14 @@
 package main
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"hexadoku/internal/solver"
 )
 
 // conflicts returns the cells taking part in a row/column/box clash.
@@ -88,29 +89,17 @@ func buildPuzzle(mask, sol [16][16]byte) [16][16]byte {
 
 // solverTimeout caps every solver call. Proving a wrong grid unsolvable
 // or not unique can take arbitrarily long.
-const solverTimeout = 20 * time.Second
-
-// runSolver runs the solver on file f with a time limit. The solver exits
-// non-zero on unsolvable input, which is a valid answer here rather than
-// a failure, so the exit status is ignored and the output inspected; ok
-// is false only when the time ran out.
-func runSolver(solver, f string, args ...string) (out string, ok bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), solverTimeout)
-	defer cancel()
-	b, _ := exec.CommandContext(ctx, solver, append(args, f)...).Output()
-	return string(b), ctx.Err() == nil
-}
+var solverTimeout = 20 * time.Second
 
 // puzzleIsUnique reports whether the solver finds exactly one solution.
-// A timeout counts as "not this one".
-func puzzleIsUnique(g [16][16]byte, solver, tmpDir string) bool {
+func puzzleIsUnique(g [16][16]byte, solverPath, tmpDir string) (bool, error) {
 	f := filepath.Join(tmpDir, "pairing.txt")
 	if err := os.WriteFile(f, []byte(gridString(g)), 0o644); err != nil {
-		return false
+		return false, err
 	}
 	defer os.Remove(f)
-	out, _ := runSolver(solver, f, "-unique")
-	return strings.Contains(out, "solution is unique")
+	out, err := solver.Run(solverPath, solverTimeout, "-unique", f)
+	return strings.Contains(out, "solution is unique"), err
 }
 
 func gridString(g [16][16]byte) string {
@@ -131,15 +120,16 @@ func gridString(g [16][16]byte) string {
 // repairSolution blanks every cell involved in a conflict and lets the
 // solver fill them back in. If the remaining clues determine the grid
 // uniquely, the result is provably the printed solution - regardless of
-// how many characters the OCR got wrong.
-func repairSolution(g [16][16]byte, solver, tmpDir string) ([16][16]byte, int, error) {
-	return repair(g, solver, tmpDir, true)
+// how many characters the OCR got wrong. If they do not, the error is
+// errNotUnique; any other error means that the solver gave no answer.
+func repairSolution(g [16][16]byte, solverPath, tmpDir string) ([16][16]byte, int, error) {
+	return repair(g, solverPath, tmpDir, true)
 }
 
 // repairPuzzle does the same for a sparse puzzle grid: the clue
 // positions are kept, only misread values are recomputed.
-func repairPuzzle(g [16][16]byte, solver, tmpDir string) ([16][16]byte, int, error) {
-	fixed, n, err := repair(g, solver, tmpDir, false)
+func repairPuzzle(g [16][16]byte, solverPath, tmpDir string) ([16][16]byte, int, error) {
+	fixed, n, err := repair(g, solverPath, tmpDir, false)
 	if err != nil || n == 0 {
 		return g, n, err
 	}
@@ -154,14 +144,13 @@ func repairPuzzle(g [16][16]byte, solver, tmpDir string) ([16][16]byte, int, err
 	return out, n, nil
 }
 
-func repair(g [16][16]byte, solver, tmpDir string, requireFull bool) ([16][16]byte, int, error) {
+var errNotUnique = errors.New("remainder not uniquely solvable")
+
+func repair(g [16][16]byte, solverPath, tmpDir string, requireFull bool) ([16][16]byte, int, error) {
 	bad := conflicts(g, requireFull)
 	n := countBad(bad)
 	if n == 0 {
 		return g, 0, nil
-	}
-	if solver == "" {
-		return g, n, fmt.Errorf("%d damaged cells and no solver configured", n)
 	}
 	blanked := g
 	for r := 0; r < 16; r++ {
@@ -175,15 +164,15 @@ func repair(g [16][16]byte, solver, tmpDir string, requireFull bool) ([16][16]by
 	if err := os.WriteFile(f, []byte(gridString(blanked)), 0o644); err != nil {
 		return g, n, err
 	}
-	out, ok := runSolver(solver, f, "-unique")
-	if !ok {
-		return g, n, fmt.Errorf("%d damaged cells, solver timed out after %v", n, solverTimeout)
+	out, err := solver.Run(solverPath, solverTimeout, "-unique", f)
+	if err != nil {
+		return g, n, fmt.Errorf("%d damaged cells, %w", n, err)
 	}
 	if !strings.Contains(out, "solution is unique") {
-		return g, n, fmt.Errorf("%d damaged cells, remainder not uniquely solvable", n)
+		return g, n, fmt.Errorf("%d damaged cells, %w", n, errNotUnique)
 	}
-	if out, ok = runSolver(solver, f, "-compact"); !ok {
-		return g, n, fmt.Errorf("%d damaged cells, solver timed out after %v", n, solverTimeout)
+	if out, err = solver.Run(solverPath, solverTimeout, "-compact", f); err != nil {
+		return g, n, fmt.Errorf("%d damaged cells, %w", n, err)
 	}
 	var fixed [16][16]byte
 	row := 0

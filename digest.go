@@ -28,6 +28,7 @@ package main
 import (
 	"fmt"
 	"math/bits"
+	"slices"
 	"strings"
 )
 
@@ -38,11 +39,7 @@ func digestVariant(text string) *variant {
 	v := gridVariant(maxSize)
 	v.name = "hexadoku digest"
 	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "#") {
-			continue
-		}
-		if _, rest, ok := strings.Cut(line, "codes:"); ok {
+		if rest, ok := headerValue(line, "codes:"); ok {
 			for _, f := range strings.Fields(rest) {
 				code := make([]uint8, 0, len(f))
 				for i := 0; i < len(f); i++ {
@@ -57,7 +54,7 @@ func digestVariant(text string) *variant {
 			}
 			continue
 		}
-		if _, rest, ok := strings.Cut(line, "block:"); ok {
+		if rest, ok := headerValue(line, "block:"); ok {
 			var row, c0, c1 int
 			if _, err := fmt.Sscanf(strings.TrimSpace(rest), "r%dc%d-c%d", &row, &c0, &c1); err != nil {
 				v.builderr = fmt.Errorf("digest: cannot read the block %q", strings.TrimSpace(rest))
@@ -101,6 +98,15 @@ func digestVariant(text string) *variant {
 				i+1, len(b), len(v.codes[0]))
 			return v
 		}
+	}
+	for c, code := range v.codes {
+		var same uint16
+		for d := range v.codes[:c] {
+			if slices.Equal(v.codes[d], code) {
+				same |= 1 << d
+			}
+		}
+		v.sameCodes = append(v.sameCodes, same)
 	}
 	return v
 }
@@ -153,7 +159,7 @@ func (v *variant) nextBlock(g *gboard, done, used uint16) (b int, fits uint16, o
 		}
 		var m uint16
 		for c := range v.codes {
-			if used&(1<<c) == 0 && v.codeFits(g, i, c) {
+			if used&(1<<c) == 0 && v.sameCodes[c]&^used == 0 && v.codeFits(g, i, c) {
 				m |= 1 << c
 			}
 		}
@@ -189,6 +195,9 @@ func (v *variant) solveAssign(g *gboard, done, used uint16) bool {
 	for fits != 0 {
 		c := bits.TrailingZeros16(fits)
 		fits &= fits - 1
+		if outOfTime() {
+			return false
+		}
 		nodes++
 		if v.placeCode(g, b, c) && v.solveAssign(g, done|1<<b, used|1<<c) {
 			return true
@@ -212,6 +221,9 @@ func (v *variant) countAssign(g *gboard, limit int, done, used uint16, first *gb
 	for fits != 0 && n < limit {
 		c := bits.TrailingZeros16(fits)
 		fits &= fits - 1
+		if outOfTime() {
+			break
+		}
 		nodes++
 		if v.placeCode(g, b, c) {
 			n += v.countAssign(g, limit-n, done|1<<b, used|1<<c, first)

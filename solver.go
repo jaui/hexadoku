@@ -201,6 +201,9 @@ func solve16(b *board) bool {
 	for m != 0 {
 		v := uint8(bits.TrailingZeros16(m))
 		m &= m - 1
+		if outOfTime() {
+			return false
+		}
 		nodes++
 		b.assign16(k, v)
 		if solve16(b) {
@@ -228,6 +231,9 @@ func count16(b *board, limit int, first *board) int {
 	for m != 0 && n < limit {
 		v := uint8(bits.TrailingZeros16(m))
 		m &= m - 1
+		if outOfTime() {
+			break
+		}
 		nodes++
 		b.assign16(k, v)
 		n += count16(b, limit-n, first)
@@ -373,6 +379,9 @@ func solve9(b *board) bool {
 	for m != 0 {
 		v := uint8(bits.TrailingZeros16(m))
 		m &= m - 1
+		if outOfTime() {
+			return false
+		}
 		nodes++
 		b.assign9(k, v)
 		if solve9(b) {
@@ -400,6 +409,9 @@ func count9(b *board, limit int, first *board) int {
 	for m != 0 && n < limit {
 		v := uint8(bits.TrailingZeros16(m))
 		m &= m - 1
+		if outOfTime() {
+			break
+		}
 		nodes++
 		b.assign9(k, v)
 		n += count9(b, limit-n, first)

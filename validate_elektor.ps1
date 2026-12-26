@@ -14,7 +14,18 @@
 # worth the runspace machinery. What did help was the solver: -unique now
 # searches the tree once instead of twice, and propagation looks only at
 # units an assignment touched - a full run went from 55 s to 17 s.
-param([string]$Dir = "puzzles\elektor")
+#
+# -TimeoutSec limits the search per call of the solver (0 = no limit). The
+# exit code is 1 if a puzzle fails.
+param([string]$Dir = "puzzles\elektor",
+      [int]$TimeoutSec = 0)
+
+if (-not (Test-Path .\hexadoku.exe)) {
+    Write-Host ".\hexadoku.exe not found (go build -o hexadoku.exe .)"
+    exit 1
+}
+$limit = @()
+if ($TimeoutSec -gt 0) { $limit = @('-timeout', $TimeoutSec) }
 
 function Get-GridLines([string]$path) {
     Get-Content $path | Where-Object { $_ -match '^[0-9A-F.#]{16}$' }
@@ -67,7 +78,11 @@ foreach ($p in $puzzles) {
     # the claim regex further down cannot read them.
     if ($raw -match '(?m)^\s*#\s*variant:\s*(alphanumski|alphasudoku|alfadoku|alphadoku)') {
         $layout = $Matches[1]
-        $u = .\hexadoku.exe -unique $p.FullName 2>$null
+        $u = .\hexadoku.exe @limit -unique $p.FullName 2>$null
+        if ($LASTEXITCODE -eq 3) {
+            Write-Host "FAIL $key : undecided after $TimeoutSec s"
+            $fail++; continue
+        }
         $hit = $u | Select-String 'grey cells .* give (\S+), the code the magazine announced'
         if (-not $hit) {
             Write-Host "FAIL $key : $layout does not reproduce the announced code"
@@ -103,7 +118,11 @@ foreach ($p in $puzzles) {
         $cells += ([regex]::Matches($l, '[0-9A-Fa-f.*_]')).Count
     }
     if ($cells -gt 256) {
-        $u = .\hexadoku.exe -unique $p.FullName 2>$null
+        $u = .\hexadoku.exe @limit -unique $p.FullName 2>$null
+        if ($LASTEXITCODE -eq 3) {
+            Write-Host "FAIL $key : undecided after $TimeoutSec s"
+            $fail++; continue
+        }
         $layout = 'multi-grid'
         if (($u -join ' ') -match '\(([^,]+), \d+ cells') { $layout = $Matches[1] }
         $unique = [bool]($u | Select-String 'solution is unique')
@@ -139,11 +158,21 @@ foreach ($p in $puzzles) {
         }
         continue
     }
-    $mine = .\hexadoku.exe -compact $p.FullName 2>$null | Where-Object { $_ -match '^[0-9A-F]{16}$' }
+    $mine = .\hexadoku.exe @limit -compact $p.FullName 2>$null | Where-Object { $_ -match '^[0-9A-F]{16}$' }
+    if ($LASTEXITCODE -eq 3) {
+        Write-Host "FAIL $key : undecided after $TimeoutSec s"; $fail++; continue
+    }
+    if ($LASTEXITCODE -ne 0 -and $mine.Count -eq 16) {
+        Write-Host "FAIL $key : the grey cells do not give the code in the header"; $fail++; continue
+    }
     if ($LASTEXITCODE -ne 0 -or $mine.Count -ne 16) {
         Write-Host "FAIL $key : not solvable"; $fail++; continue
     }
-    if (.\hexadoku.exe -unique $p.FullName 2>$null | Select-String 'not unique') {
+    $u = .\hexadoku.exe @limit -unique $p.FullName 2>$null
+    if ($LASTEXITCODE -eq 3) {
+        Write-Host "FAIL $key : undecided after $TimeoutSec s"; $fail++; continue
+    }
+    if ($u | Select-String 'not unique') {
         Write-Host "FAIL $key : multiple solutions"; $fail++; continue
     }
     # Before 11/2007 no solution grid was printed at all, only the five
@@ -204,3 +233,4 @@ foreach ($p in $puzzles) {
     $warn++
 }
 Write-Host "validation: $pass verified, $warn unverified, $fail fail, $special special format"
+if ($fail -gt 0) { exit 1 }

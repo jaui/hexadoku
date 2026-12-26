@@ -65,6 +65,10 @@ type variant struct {
 	// given codes, one each. Empty for every other layout; see digest.go.
 	blocks [][]int
 	codes  [][]uint8
+	// sameCodes[c] are the codes before c that equal it. As long as one of
+	// them is free, c is not tried: it leads to the same grid, which would
+	// then count twice.
+	sameCodes []uint16
 
 	// grey answer cells in header order, the ranges as written, and the
 	// code the magazine announced if the file claims one; see grey.go

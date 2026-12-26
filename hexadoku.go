@@ -23,10 +23,14 @@ package main
 import (
 	"flag"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -140,7 +144,7 @@ func valChar(v uint8) byte { return charOf(size, v) }
 //   - 16x16: hex digits 0-9/a-f/A-F, empty cells '.', '*' or '_';
 //     everything else (spaces, grid lines) is ignored
 //   - 16x16 letter format a-p for 0-15 (used by some puzzle collections,
-//     detected by the presence of letters g-p)
+//     detected by letters g-p in the grid rows, which start with '|')
 //   - 9x9: digits 1-9, empty cells '0', '.', '*' or '_' (81 cells total)
 func parse(s string) (*board, error) {
 	// tokens: 0-15 = value, -1 = empty; interpretation is decided
@@ -148,7 +152,7 @@ func parse(s string) (*board, error) {
 	var toks []int8
 	s = stripComments(s)
 
-	if strings.ContainsAny(s, "ghijklmnopGHIJKLMNOP") {
+	if isLetterFormat(s) {
 		// letter format: grid rows start with '|', the value of cell i
 		// sits at column 4*i+2, a space means empty
 		for _, line := range strings.Split(s, "\n") {
@@ -278,28 +282,117 @@ func stripComments(s string) string {
 	return strings.Join(out, "\n")
 }
 
-// splitBlocks splits text at blank lines into blocks that each contain
-// a complete puzzle (81 or 256 cells).
-func splitBlocks(text string) []string {
-	var blocks []string
-	var cur []string
-	curTokens := 0
-	flush := func() {
-		if curTokens == 81 || curTokens == maxCells {
-			blocks = append(blocks, strings.Join(cur, "\n"))
+// isLetterFormat reports whether the grid rows of a text are written in
+// the a-p format. Letters elsewhere, in a title say, do not matter.
+func isLetterFormat(text string) bool {
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, "|") && strings.ContainsAny(l, "ghijklmnopGHIJKLMNOP") {
+			return true
 		}
-		cur, curTokens = nil, 0
 	}
-	for _, l := range strings.Split(stripComments(text), "\n") {
-		if strings.TrimSpace(l) == "" {
-			flush()
+	return false
+}
+
+// countCells counts the cells of a plain puzzle in either format.
+func countCells(text string) int {
+	if !isLetterFormat(text) {
+		return countAllTokens(text)
+	}
+	n := 0
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, "|") {
+			n += maxSize
+		}
+	}
+	return n
+}
+
+// isPuzzle reports whether a line or block holds a complete plain puzzle
+// (81 or 256 cells).
+func isPuzzle(text string) bool {
+	n := countCells(text)
+	return n == 81 || n == maxCells
+}
+
+// isDamaged reports whether a line or block without a complete puzzle was
+// meant to hold one: it has at least a row of cells and, borders aside,
+// more cells than other characters. Text between the puzzles of a file
+// does not.
+func isDamaged(text string) bool {
+	if isPuzzle(text) {
+		return false
+	}
+	if isLetterFormat(text) {
+		return true
+	}
+	written := 0
+	for _, ch := range stripComments(text) {
+		if !unicode.IsSpace(ch) && !strings.ContainsRune("|+-", ch) {
+			written++
+		}
+	}
+	cells := countAllTokens(text)
+	return cells >= 9 && 2*cells > written
+}
+
+// splitLayouts splits a text into one part per "# variant:" header, as
+// -gen writes several puzzles of a layout into one file. A part begins
+// with the comments that hold its header.
+func splitLayouts(text string) []string {
+	var parts []string
+	start := 0         // of the current part
+	hasGrid := false   // the current part has grid lines
+	comments := -1     // where the comments after them begin
+	hasHeader := false // these comments name a layout
+	pos := 0
+	for l := range strings.Lines(text) {
+		if trimmed := strings.TrimSpace(l); strings.HasPrefix(trimmed, "#") {
+			if comments < 0 {
+				comments = pos
+			}
+			hasHeader = hasHeader || variantName(l) != ""
+		} else if trimmed != "" {
+			if hasGrid && hasHeader {
+				parts = append(parts, text[start:comments])
+				start = comments
+			}
+			hasGrid, comments, hasHeader = true, -1, false
+		}
+		pos += len(l)
+	}
+	return append(parts, text[start:])
+}
+
+// splitBlocks splits text at blank lines into blocks that each contain a
+// puzzle, be it complete or damaged; any other text is left out. The
+// second result counts the complete ones. Comments may hold a "# grey:"
+// header and stay with the puzzle that follows them, those at the end
+// with the last one.
+func splitBlocks(text string) (blocks []string, complete int) {
+	var cur []string
+	// the empty line after the text closes the last block
+	for _, l := range append(strings.Split(text, "\n"), "") {
+		if strings.TrimSpace(l) != "" {
+			cur = append(cur, l)
 			continue
 		}
-		cur = append(cur, l)
-		curTokens += countTokens(l)
+		block := strings.Join(cur, "\n")
+		if isPuzzle(block) || isDamaged(block) {
+			blocks = append(blocks, block)
+			if isPuzzle(block) {
+				complete++
+			}
+			cur = nil
+			continue
+		}
+		cur = slices.DeleteFunc(cur, func(l string) bool {
+			return !strings.HasPrefix(strings.TrimSpace(l), "#")
+		})
 	}
-	flush()
-	return blocks
+	if n := len(blocks); n > 0 && len(cur) > 0 {
+		blocks[n-1] += "\n" + strings.Join(cur, "\n")
+	}
+	return blocks, complete
 }
 
 // countTokens counts puzzle cells in one line of text.
@@ -315,39 +408,89 @@ func countTokens(line string) int {
 	return n
 }
 
+// puzzleLine is a line of a collection file with its number there.
+type puzzleLine struct {
+	no   int
+	text string
+}
+
 // runCollection handles files with one complete puzzle per line
 // (e.g. Norvig's top95.txt): every puzzle is solved, only statistics
-// are printed.
-func runCollection(name string, lines []string) bool {
-	fmt.Printf("=== %s (collection of %d puzzles)\n", name, len(lines))
+// are printed - or, with -compact, only the solutions.
+func runCollection(name string, lines []puzzleLine, bench int, checkUnique bool) outcome {
+	if !compact {
+		fmt.Printf("=== %s (collection of %d puzzles)\n", name, len(lines))
+	}
 	var totalNodes, maxNodes uint64
-	var total time.Duration
-	var maxTime time.Duration
-	worst := -1
+	var total, worstTime time.Duration
+	worst := 0
+	allUnique, result := true, solved
 	for i, l := range lines {
-		b, err := parse(l)
+		b, err := parse(l.text)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s line %d: %v\n", name, i+1, err)
-			return false
+			fmt.Fprintf(os.Stderr, "%s line %d: %v\n", name, l.no, err)
+			return failed
 		}
-		nodes = 0
+		startClock()
 		start := time.Now()
-		ok := solve(b)
+		nsol := 0
+		if checkUnique {
+			check := *b
+			nsol = countSolutions(&check, 2, b)
+		} else if solve(b) {
+			nsol = 1
+		}
 		elapsed := time.Since(start)
-		if !ok {
-			fmt.Printf("puzzle %d: no solution!\n", i+1)
-			return false
+		if nsol == 0 {
+			if timeUp {
+				warn(name, fmt.Sprintf("puzzle %d: no solution found within the time limit of %v", i+1, timeLimit))
+				return expired
+			}
+			warn(name, fmt.Sprintf("puzzle %d: no solution!", i+1))
+			return failed
+		}
+		if compact {
+			printCompact(b.Compact())
+		}
+		if timeUp {
+			warn(name, fmt.Sprintf("puzzle %d: time limit of %v reached before the solution was proven unique", i+1, timeLimit))
+			allUnique, result = false, expired
+		} else if nsol > 1 {
+			warn(name, fmt.Sprintf("puzzle %d: warning: solution is not unique", i+1))
+			allUnique = false
 		}
 		totalNodes += nodes
 		total += elapsed
-		if elapsed > maxTime {
-			maxTime, maxNodes, worst = elapsed, nodes, i+1
+		// by branch nodes: the clock is too coarse for easy puzzles
+		if i == 0 || nodes > maxNodes {
+			worst, maxNodes, worstTime = i+1, nodes, elapsed
 		}
+	}
+	if compact {
+		return result
 	}
 	fmt.Printf("all %d solved in %v (avg %v/puzzle, %d branch nodes total)\n",
 		len(lines), total, total/time.Duration(len(lines)), totalNodes)
-	fmt.Printf("hardest: puzzle %d with %v, %d branch nodes\n\n", worst, maxTime, maxNodes)
-	return true
+	if checkUnique && allUnique {
+		fmt.Println("all solutions are unique")
+	}
+	fmt.Printf("hardest: puzzle %d with %v, %d branch nodes\n", worst, worstTime, maxNodes)
+	if bench > 0 {
+		nextCheck = math.MaxUint64 // no limit here
+		total = 0
+		for i := 0; i < bench; i++ {
+			for _, l := range lines {
+				b, _ := parse(l.text)
+				start := time.Now()
+				solve(b)
+				total += time.Since(start)
+			}
+		}
+		fmt.Printf("bench: %d runs of all %d puzzles, %v total, %v per solve\n",
+			bench, len(lines), total, total/time.Duration(bench)/time.Duration(len(lines)))
+	}
+	fmt.Println()
+	return result
 }
 
 // defaultPuzzle is the puzzle hardcoded in the original hexadoku.cpp.
@@ -358,18 +501,19 @@ const defaultPuzzle = "E......A...6.F8..65...E.18.F.0.A3.7B..65.D...2..8....." +
 
 var compact bool // -compact: print only the solution in compact form
 
-// warn prints a finding the caller asked for, such as a second solution.
-// With -compact the standard output holds the grid alone, so the finding
-// goes to standard error there instead of being left out.
-func warn(name, msg string) {
-	if compact {
-		fmt.Fprintf(os.Stderr, "%s: %s\n", name, msg)
-	} else {
-		fmt.Println(msg)
+// run solves the puzzles of a text that begins at the given line of its
+// file.
+func run(name, text string, line, bench int, checkUnique bool) outcome {
+	// several puzzles, each with a "# variant:" header of its own?
+	if parts := splitLayouts(text); len(parts) > 1 {
+		result := solved
+		for i, part := range parts {
+			result = max(result, run(fmt.Sprintf("%s #%d", name, i+1), part, line, bench, checkUnique))
+			line += strings.Count(part, "\n")
+		}
+		return result
 	}
-}
 
-func run(name, text string, bench int, checkUnique bool) bool {
 	// alphanumski or alphasudoku? Their alphabets do not fit a uint16, so
 	// they have a core of their own; the cell count cannot detect them
 	// (countTokens knows only 0-9A-F), the header names them.
@@ -385,29 +529,49 @@ func run(name, text string, bench int, checkUnique bool) bool {
 	}
 
 	// collection file? (several lines that each hold a complete puzzle)
-	var puzzleLines []string
-	for _, l := range strings.Split(stripComments(text), "\n") {
-		if n := countTokens(l); n == 81 || n == maxCells {
-			puzzleLines = append(puzzleLines, l)
+	// A damaged line stays in the list, so that parse reports it.
+	var puzzleLines []puzzleLine
+	complete := 0
+	for i, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "#") {
+			continue
 		}
+		if isPuzzle(l) {
+			complete++
+		} else if !isDamaged(l) {
+			continue
+		}
+		puzzleLines = append(puzzleLines, puzzleLine{line + i, l})
 	}
-	if len(puzzleLines) > 1 {
-		return runCollection(name, puzzleLines)
+	if complete > 1 {
+		// a line has no room for the header that names its grey cells
+		cells, _, code, err := greyHeader(text, maxSize, maxSize, func(r, c int) int { return 0 })
+		if err != nil || len(cells) > 0 || code != "" {
+			fmt.Fprintf(os.Stderr, "%s: a collection of puzzles cannot have a \"# grey:\" or \"# code:\" header\n", name)
+			return failed
+		}
+		return runCollection(name, puzzleLines, bench, checkUnique)
 	}
 
-	// several puzzles separated by blank lines?
-	if blocks := splitBlocks(text); len(blocks) > 1 {
-		ok := true
+	// several puzzles separated by blank lines? (damaged ones likewise)
+	if blocks, complete := splitBlocks(text); complete > 1 {
+		result := solved
 		for i, blk := range blocks {
-			ok = run(fmt.Sprintf("%s #%d", name, i+1), blk, bench, checkUnique) && ok
+			// no block is a collection, so nothing asks for its line
+			result = max(result, run(fmt.Sprintf("%s #%d", name, i+1), blk, line, bench, checkUnique))
 		}
-		return ok
+		return result
 	}
 
 	b, err := parse(text)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
-		return false
+		return failed
+	}
+	greyAt, ranges, code, err := greyHeader(text, size, size, func(r, c int) int { return r*size + c })
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+		return failed
 	}
 	if !compact {
 		fmt.Printf("=== %s (%dx%d, %d clues)\n%s\n", name, size, size, ncells-int(b.free), b)
@@ -418,7 +582,7 @@ func run(name, text string, bench int, checkUnique bool) bool {
 	// separate solve before it. The branch-node count reported is then
 	// the proof's, which covers the whole tree rather than the part up to
 	// the first solution.
-	nodes = 0
+	startClock()
 	work := *b
 	start := time.Now()
 	var ok bool
@@ -433,47 +597,62 @@ func run(name, text string, bench int, checkUnique bool) bool {
 	elapsed := time.Since(start)
 
 	if !ok {
-		fmt.Printf("no solution (%v, %d branch nodes)\n\n", elapsed, nodes)
-		return false
+		return reportUnsolved(name, elapsed)
 	}
 	if compact {
-		fmt.Print(work.Compact())
+		printCompact(work.Compact())
 	} else {
 		fmt.Printf("%s\nsolved in %v, %d branch nodes\n", &work, elapsed, nodes)
 	}
 
-	if checkUnique {
-		if nsol > 1 {
-			warn(name, "warning: solution is not unique")
-		} else if !compact {
-			fmt.Println("solution is unique")
-		}
+	grey := greyCells{ranges: ranges, code: code}
+	for _, k := range greyAt {
+		grey.got += string(rune(charOf(size, work.grid[k])))
 	}
-	if compact {
-		return true
-	}
-
-	if bench > 0 {
-		start = time.Now()
-		for i := 0; i < bench; i++ {
-			work = *b
-			solve(&work)
-		}
-		elapsed = time.Since(start)
-		fmt.Printf("bench: %d runs, %v total, %v per solve\n", bench, elapsed, elapsed/time.Duration(bench))
-	}
-	fmt.Println()
-	return true
+	return reportSolution(name, grey, checkUnique, nsol, bench, func() {
+		work := *b
+		solve(&work)
+	})
 }
+
+// readPuzzleFile reads a file as text. A byte order mark would hide the
+// '#' of a comment in the first line. And the column of a cell is its byte
+// offset in the line, so a byte that is no UTF-8 (a file in Windows-1252,
+// say) has to stay one byte.
+func readPuzzleFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimPrefix(string(data), "\uFEFF")
+	if utf8.ValidString(text) {
+		return text, nil
+	}
+	var sb strings.Builder
+	for len(text) > 0 {
+		r, n := utf8.DecodeRuneInString(text)
+		if r == utf8.RuneError && n == 1 {
+			sb.WriteByte('?')
+		} else {
+			sb.WriteString(text[:n])
+		}
+		text = text[n:]
+	}
+	return sb.String(), nil
+}
+
+// maxTimeout keeps the limit well inside a time.Duration (some 30 years).
+const maxTimeout = 1_000_000_000
 
 func main() {
 	bench := flag.Int("bench", 0, "additionally solve n times and report the average time")
 	unique := flag.Bool("unique", false, "check whether the solution is unique")
 	flag.BoolVar(&compact, "compact", false, "print only the solution in compact 16-line form")
-	gen := flag.String("gen", "", "generate puzzles instead of solving: 9, 16, samurai, hexamurai, penta or hexadocube")
+	gen := flag.String("gen", "", "generate puzzles instead of solving: 9, 16, samurai, hexa-samurai, hexamurai, penta or hexadocube")
 	count := flag.Int("count", 3, "with -gen: number of puzzles to generate")
-	tries := flag.Int("tries", 8, "with -gen: attempts per puzzle, the hardest is kept")
+	tries := flag.Int("tries", 8, "with -gen 9 or 16: attempts per puzzle, the hardest is kept")
 	seed := flag.Uint64("seed", 0, "with -gen: random seed (0 = time-based)")
+	timeout := flag.Int("timeout", 0, "give up on a puzzle after this many seconds (0 = no limit)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: %s [options] [puzzle files...]\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "with no files, the built-in puzzle is solved\n\noptions:\n")
@@ -481,8 +660,15 @@ func main() {
 	}
 	flag.Parse()
 
+	if *timeout < 0 {
+		fmt.Fprintln(os.Stderr, "-timeout must not be negative")
+		os.Exit(2)
+	}
+	timeLimit = time.Duration(min(*timeout, maxTimeout)) * time.Second
+
 	if *gen != "" {
 		var v *variant
+		layout := "" // its name in a "# variant:" header
 		var n int
 		switch *gen {
 		case "9":
@@ -490,18 +676,29 @@ func main() {
 		case "16":
 			n = maxSize
 		case "samurai":
-			v = samuraiVariant(9)
+			layout, v = "samurai", samuraiVariant(9)
 		case "hexa-samurai":
-			v = samuraiVariant(maxSize)
+			layout, v = "hexa-samurai", samuraiVariant(maxSize)
 		case "hexamurai", "murai":
-			v = hexamuraiVariant()
+			layout, v = "hexamurai", hexamuraiVariant()
 		case "penta", "penta-hexadoku":
-			v = pentaVariant()
+			layout, v = "penta-hexadoku", pentaVariant()
 		case "hexadocube", "cube":
-			v = hexadocubeVariant()
+			layout, v = "hexadocube", hexadocubeVariant()
 		default:
 			fmt.Fprintln(os.Stderr, "-gen must be 9, 16, samurai, hexa-samurai, hexamurai, penta or hexadocube")
 			os.Exit(2)
+		}
+		if v == nil && *tries < 1 {
+			fmt.Fprintln(os.Stderr, "-tries must be at least 1")
+			os.Exit(2)
+		}
+		if v != nil {
+			flag.Visit(func(f *flag.Flag) {
+				if f.Name == "tries" {
+					fmt.Fprintln(os.Stderr, "-tries is ignored: only -gen 9 and -gen 16 make several attempts per puzzle")
+				}
+			})
 		}
 		if *seed == 0 {
 			*seed = uint64(time.Now().UnixNano())
@@ -510,10 +707,13 @@ func main() {
 		for i := 0; i < *count; i++ {
 			if v != nil {
 				pz, d := generateVariant(v, rng)
+				fmt.Printf("# variant: %s\n", layout)
 				fmt.Printf("# %s puzzle %d: %d clues, difficulty %d branch nodes, unique, minimal up to a %d node budget per removal, seed %d\n",
 					v.name, i+1, v.ncells-int(pz.free), d, genBudget, *seed)
 				fmt.Print(v.render(pz))
-				fmt.Println()
+				if _, err := fmt.Println(); err != nil {
+					break // nobody reads the output any more
+				}
 				continue
 			}
 			var best *board
@@ -527,26 +727,25 @@ func main() {
 			fmt.Printf("# %dx%d puzzle %d: %d clues, difficulty %d branch nodes, minimal (removing any clue loses uniqueness), seed %d\n",
 				n, n, i+1, ncells-int(best.free), bestNodes, *seed)
 			fmt.Print(best.Compact())
-			fmt.Println()
+			if _, err := fmt.Println(); err != nil {
+				break // nobody reads the output any more
+			}
 		}
 		return
 	}
 
-	ok := true
+	result := solved
 	if flag.NArg() == 0 {
-		ok = run("built-in", defaultPuzzle, *bench, *unique)
-	} else {
-		for _, f := range flag.Args() {
-			data, err := os.ReadFile(f)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%v\n", err)
-				ok = false
-				continue
-			}
-			ok = run(f, string(data), *bench, *unique) && ok
+		result = run("built-in", defaultPuzzle, 1, *bench, *unique)
+	}
+	for _, f := range flag.Args() {
+		text, err := readPuzzleFile(f)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			result = failed
+			continue
 		}
+		result = max(result, run(f, text, 1, *bench, *unique))
 	}
-	if !ok {
-		os.Exit(1)
-	}
+	os.Exit(result.exitCode())
 }

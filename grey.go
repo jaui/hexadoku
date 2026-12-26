@@ -82,17 +82,33 @@ func atoi(s string) int {
 	return n
 }
 
+// headerValue returns what follows the keyword key in a comment line. The
+// keyword has to open the comment: a sentence that happens to hold
+// "variant:" or "codes:" is no header.
+func headerValue(line, key string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "#") {
+		return "", false
+	}
+	return strings.CutPrefix(strings.TrimLeft(line, "# \t"), key)
+}
+
+func upperASCII(s string) string {
+	b := []byte(s)
+	for i, ch := range b {
+		if ch >= 'a' && ch <= 'z' {
+			b[i] = ch - 'a' + 'A'
+		}
+	}
+	return string(b)
+}
+
 // greyHeader collects the "# grey:" ranges and the "# code:" claim of a
 // puzzle text. toCell maps a raster position to a cell index, or -1 where
 // no grid covers the position.
 func greyHeader(text string, width, height int, toCell func(r, c int) int) (cells []int, ranges string, code string, err error) {
 	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "#") {
-			continue
-		}
-		body := strings.TrimSpace(strings.TrimLeft(line, "# "))
-		if rest, ok := strings.CutPrefix(body, "grey:"); ok {
+		if rest, ok := headerValue(line, "grey:"); ok {
 			rc, canon, perr := parseGreyRange(rest, width, height)
 			if perr != nil {
 				return nil, "", "", perr
@@ -110,9 +126,9 @@ func greyHeader(text string, width, height int, toCell func(r, c int) int) (cell
 			ranges += canon
 			continue
 		}
-		if rest, ok := strings.CutPrefix(body, "code:"); ok {
+		if rest, ok := headerValue(line, "code:"); ok {
 			if f := strings.Fields(rest); len(f) > 0 {
-				code = f[0]
+				code = upperASCII(f[0]) // as the solution is printed
 			}
 		}
 	}
@@ -154,6 +170,9 @@ func (v *variant) greyString(g *gboard) string {
 // to another value and the puzzle still solves.
 func (v *variant) greyPinned(g *gboard, sol *gboard) bool {
 	for _, k := range v.grey {
+		if g.grid[k] != empty {
+			continue // a clue
+		}
 		m := v.cand(g, k) &^ (1 << sol.grid[k])
 		for m != 0 {
 			val := uint8(bits.TrailingZeros16(m))
@@ -165,5 +184,5 @@ func (v *variant) greyPinned(g *gboard, sol *gboard) bool {
 			}
 		}
 	}
-	return true
+	return !timeUp
 }

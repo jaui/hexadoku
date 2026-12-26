@@ -8,19 +8,23 @@
 // the scan: the glyph positions form one regular lattice across all five
 // grids, so fitting that lattice maps each glyph to its cell.
 //
-//	muraiextract.exe -page 124 -o puzzles\elektor\2009-07_08.txt ^
+//	muraiextract.exe -page 124 -force -o puzzles\elektor\2009-07_08.txt ^
 //	                 elektor_pdfs\Elektornonlinear.ir2009-07_08.pdf
+//
+// Without -force a file that exists is left alone.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"hexadoku/internal/pdftext"
+	"hexadoku/internal/solver"
 )
 
 // glyph, reading the text layer and fitting the lattice it sits on are
@@ -28,12 +32,16 @@ import (
 // puzzles of 7-8/2007 and 7-8/2008.
 type glyph = pdftext.Glyph
 
+// solverTimeout caps the check of one arrangement. The printed puzzle is
+// solved in a fraction of it, a wrong reading can take arbitrarily long.
+const solverTimeout = 2 * time.Minute
+
 func main() {
 	pdftotext := flag.String("pdftotext", "pdftotext", "path to poppler's pdftotext")
 	page := flag.Int("page", 0, "page number holding the puzzle")
 	n := flag.Int("n", 16, "grid size: 16 (hexamurai) or 9 (samurai)")
-	out := flag.String("o", "", "write the puzzle here (default: stdout)")
-	solver := flag.String("solver", "", "solver binary used to pick between ambiguous lattice offsets")
+	out := pdftext.OutputFlags()
+	solverPath := flag.String("solver", "", "solver binary used to pick between ambiguous lattice offsets")
 	verbose := flag.Bool("v", false, "report the fitted lattice")
 	flag.Parse()
 	if flag.NArg() != 1 || *page == 0 {
@@ -41,13 +49,13 @@ func main() {
 		flag.PrintDefaults()
 		os.Exit(2)
 	}
-	if err := run(*pdftotext, flag.Arg(0), *page, *n, *out, *solver, *verbose); err != nil {
+	if err := run(*pdftotext, flag.Arg(0), *page, *n, out, *solverPath, *verbose); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(pdftotext, path string, page, n int, out, solver string, verbose bool) error {
+func run(pdftotext, path string, page, n int, out pdftext.Output, solverPath string, verbose bool) error {
 	glyphs, err := pdftext.ReadGlyphs(pdftotext, path, page, isHex)
 	if err != nil {
 		return err
@@ -173,16 +181,30 @@ func run(pdftotext, path string, page, n int, out, solver string, verbose bool) 
 	if len(fits) == 0 {
 		return fmt.Errorf("no known arrangement places all %d clues on valid cells", len(kept))
 	}
-	if len(fits) > 1 && solver != "" {
+	timeouts := 0
+	if len(fits) > 1 && solverPath != "" {
 		var uniq []fit
 		for _, f := range fits {
-			if uniquelySolvable(solver, f.text) {
+			unique, err := uniquelySolvable(solverPath, f.text)
+			if errors.Is(err, solver.ErrTimeout) {
+				fmt.Fprintf(os.Stderr, "%s offset %d,%d: %v\n", f.name, f.dr, f.dc, err)
+				timeouts++
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if unique {
 				uniq = append(uniq, f)
 			}
 		}
 		if len(uniq) > 0 {
 			fits = uniq
 		}
+	}
+	if timeouts > 0 {
+		// any of these might be the right one as well
+		return fmt.Errorf("the solver could not judge %d of the possible arrangements/offsets in time", timeouts)
 	}
 	if len(fits) > 1 {
 		return fmt.Errorf("%d arrangements/offsets are possible; none could be singled out", len(fits))
@@ -198,11 +220,7 @@ func run(pdftotext, path string, page, n int, out, solver string, verbose bool) 
 	text := fmt.Sprintf("# Elektor %s from %s p. %d, %d clues, %s arrangement\n"+
 		"# read from the PDF text layer by cmd/muraiextract (exact, not OCR)\n",
 		kind, filepath.Base(path), page, len(kept), fits[0].name) + fits[0].text
-	if out == "" {
-		fmt.Print(text)
-		return nil
-	}
-	return os.WriteFile(out, []byte(text), 0644)
+	return out.Write(text)
 }
 
 func isHex(c byte) bool {
@@ -326,14 +344,16 @@ func distinct(cells []byte) error {
 	return nil
 }
 
-func uniquelySolvable(solver, text string) bool {
+func uniquelySolvable(path, text string) (bool, error) {
 	tmp, err := os.CreateTemp("", "murai*.txt")
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer os.Remove(tmp.Name())
-	tmp.WriteString(text)
-	tmp.Close()
-	out, _ := exec.Command(solver, "-unique", tmp.Name()).CombinedOutput()
-	return strings.Contains(string(out), "solution is unique")
+	_, err = tmp.WriteString(text)
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return false, err
+	}
+	out, err := solver.Run(path, solverTimeout, "-unique", tmp.Name())
+	return strings.Contains(out, "solution is unique"), err
 }

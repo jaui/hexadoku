@@ -403,6 +403,9 @@ func (v *wideVariant) solve(g *wboard) bool {
 	for m != 0 {
 		val := uint8(bits.TrailingZeros64(m))
 		m &= m - 1
+		if outOfTime() {
+			return false
+		}
 		nodes++
 		v.assign(g, k, val)
 		if v.solve(g) {
@@ -432,6 +435,9 @@ func (v *wideVariant) count(g *wboard, limit int, first *wboard) int {
 	for m != 0 && n < limit {
 		val := uint8(bits.TrailingZeros64(m))
 		m &= m - 1
+		if outOfTime() {
+			break
+		}
 		nodes++
 		v.assign(g, k, val)
 		n += v.count(g, limit-n, first)
@@ -567,9 +573,13 @@ func (v *wideVariant) place(g *wboard, k int, val uint8, line, col int) error {
 // The question is decided exactly and cheaply: a solution differing in a
 // grey cell exists precisely when some grey cell can be forced to a value
 // other than sol's and the puzzle still solves. That is at most one solve
-// per (grey cell, value) pair.
+// per (grey cell, value) pair. A grey cell with a clue has no other value;
+// forcing one into it would send the search into a contradictory grid.
 func (v *wideVariant) greyPinned(g *wboard, sol *wboard) bool {
 	for _, k := range v.grey {
+		if g.grid[k] != empty {
+			continue
+		}
 		m := v.cand(g, k) &^ (1 << sol.grid[k])
 		for m != 0 {
 			val := uint8(bits.TrailingZeros64(m))
@@ -581,7 +591,7 @@ func (v *wideVariant) greyPinned(g *wboard, sol *wboard) bool {
 			}
 		}
 	}
-	return true
+	return !timeUp
 }
 
 // greyString reads the answer cells out of a board, in header order.

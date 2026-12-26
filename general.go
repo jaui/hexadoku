@@ -186,6 +186,9 @@ func (v *variant) solve(g *gboard) bool {
 	for m != 0 {
 		val := uint8(bits.TrailingZeros16(m))
 		m &= m - 1
+		if outOfTime() {
+			return false
+		}
 		nodes++
 		v.assign(g, k, val)
 		if v.solve(g) {
@@ -243,6 +246,9 @@ func (v *variant) count(g *gboard, limit int, first *gboard) int {
 		}
 		val := uint8(bits.TrailingZeros16(m))
 		m &= m - 1
+		if outOfTime() {
+			break
+		}
 		nodes++
 		v.assign(g, k, val)
 		n += v.count(g, limit-n, first)

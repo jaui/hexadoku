@@ -16,6 +16,8 @@ package main
 // the count of glyphs is checked against the count of clue cells.
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -152,17 +154,21 @@ func exportCells(pdfPath string, page int, pdftoppm, pdftotext, outDir string, d
 	defer os.RemoveAll(tmpDir)
 
 	var solBox *ptRect
-	if pages, werr := pdfWords(pdftotext, pdfPath, tmpDir); werr == nil && page-1 < len(pages) {
+	if pages, werr := pdfWords(pdftotext, pdfPath, tmpDir); werr == nil {
+		if err := checkPage(page, len(pages)); err != nil {
+			return err
+		}
 		_, solBox = solutionFromWords(pages[page-1])
 	}
 	// Detection is not monotone in resolution: a hairline can vanish
 	// between pixels at one setting and be solid at another, so try the
 	// working resolutions rather than assuming the highest is best.
 	var det *detection
-
+	var renderErr error
 	for _, d := range []int{dpi, 150, 200, 400} {
 		img, rerr := renderPage(pdftoppm, pdfPath, page, d, tmpDir)
 		if rerr != nil {
+			renderErr = reportRender(issueKey(pdfPath), page, rerr)
 			continue
 		}
 		det, err = maskFromImage(img, d, solBox, true)
@@ -173,10 +179,7 @@ func exportCells(pdfPath string, page int, pdftoppm, pdftotext, outDir string, d
 		}
 	}
 	if det == nil {
-		if err == nil {
-			err = fmt.Errorf("no lattice found at any resolution")
-		}
-		return err
+		return cmp.Or(renderErr, err, errors.New("no lattice found at any resolution"))
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err

@@ -281,15 +281,9 @@ func TestElektorAlphaPuzzles(t *testing.T) {
 		// only possible answer
 		{"puzzles/elektor/2007-07_08.txt", "alphanumski", 1296, 820, "LVC4ZM1", false},
 	} {
-		// One subtest per puzzle, run in parallel. Splitting a single
-		// search across cores is not worth it here - measured on twelve
-		// cores it reaches about 4.5x, but even twelve *independent*
-		// proofs with no coordination at all slow each other down by a
-		// factor of 2.7 to 4, so the ceiling is the memory system and not
-		// the scheduling. Solving whole puzzles side by side gets the same
-		// ceiling for nothing.
+		// One subtest per puzzle, one after the other: they all count
+		// branch nodes in the same package variable.
 		t.Run(tc.layout, func(t *testing.T) {
-			t.Parallel()
 			testElektorAlpha(t, tc.file, tc.layout, tc.cells, tc.clues, tc.code, tc.unique)
 		})
 	}

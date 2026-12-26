@@ -1101,7 +1101,8 @@ footer.note {
         break;
       case 'fix':
         pending = { kind: 'done', head: 'Propagation steht still.',
-          why: 'Nichts mehr abzuleiten - jetzt muss verzweigt werden.' };
+          why: S.free === 0 ? 'Keine Zelle ist mehr frei.'
+            : 'Nichts mehr abzuleiten - jetzt muss verzweigt werden.' };
         break;
       case 'point':
         mrvCell = e.k;
@@ -1132,7 +1133,7 @@ footer.note {
         const f = frames[frames.length - 1];
         if (f) f.cur = null;
         pending = { kind: 'dead', head: 'Zweig verworfen · ' + ref(e.k) + ' ≠ ' + chOf(e.v),
-          why: e.reverted.length + ' abgeleitete Zellen werden zurückgenommen.' };
+          why: e.reverted.length + (e.reverted.length === 1 ? ' Zelle wird' : ' Zellen werden') + ' zurückgenommen, die geratene eingeschlossen.' };
         break;
       }
       case 'out':
@@ -1227,7 +1228,8 @@ footer.note {
   document.addEventListener('keydown', ev => {
     if (ev.target.tagName === 'INPUT' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const k = ev.key.toLowerCase();
-    if (k === ' ') { ev.preventDefault(); single(); }
+    // the space bar presses the button that has the focus
+    if (k === ' ') { if (ev.target.tagName !== 'BUTTON') { ev.preventDefault(); single(); } }
     else if (k === 'v') { ev.preventDefault(); toBranch(); }
     else if (k === 'a') { ev.preventDefault(); toggleAuto(); }
     else if (k === 'r') { ev.preventDefault(); reset(); }

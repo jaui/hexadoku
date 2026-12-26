@@ -25,10 +25,13 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"html"
 	"image/png"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -37,6 +40,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"hexadoku/internal/solver"
 )
 
 // ---------- shared helpers ----------
@@ -130,7 +135,39 @@ func issueKey(path string) string {
 	if m == nil {
 		return strings.TrimSuffix(filepath.Base(path), filepath.Ext(filepath.Base(path)))
 	}
-	return m[1] + "-" + strings.ReplaceAll(m[2], ",", "_")
+	return normalizeKey(m[1] + "-" + strings.TrimRight(strings.ReplaceAll(m[2], ",", "_"), "_"))
+}
+
+// normalizeKey writes the months of a key with two digits, so that
+// 2010-7_8 and 2010-07_08 are the same issue. Anything else is returned
+// as it is.
+func normalizeKey(key string) string {
+	if !regexp.MustCompile(`^20\d\d-[\d_]+$`).MatchString(key) {
+		return key
+	}
+	months := strings.FieldsFunc(key[5:], func(r rune) bool { return r == '_' })
+	for i, m := range months {
+		if len(m) == 1 {
+			months[i] = "0" + m
+		}
+	}
+	return key[:5] + strings.Join(months, "_")
+}
+
+// issueFile returns the path of an issue's file. The archive may hold it
+// under another spelling of the key, and then that file is the one meant.
+func issueFile(dir, key, suffix string) string {
+	path := filepath.Join(dir, key+suffix)
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if k, ok := strings.CutSuffix(e.Name(), suffix); ok && normalizeKey(k) == key {
+			return filepath.Join(dir, e.Name())
+		}
+	}
+	return path
 }
 
 type issueDate struct {
@@ -996,6 +1033,9 @@ func processPDF(path, outDir, pdftoppm, pdftotext, tesseract string, dpi int, ve
 			candidates = append(candidates, i+1)
 		}
 	}
+	if err := checkPage(forcePage, len(pages)); err != nil {
+		return err
+	}
 	if forcePage > 0 {
 		// the page was identified elsewhere, typically by OCR of a scan
 		// that has no text layer for the sweep to work from
@@ -1011,80 +1051,112 @@ func processPDF(path, outDir, pdftoppm, pdftotext, tesseract string, dpi int, ve
 		}
 	}
 
-	var bestSol *grid
-	var bestSolBox *ptRect
-	var bestDet *detection
-	bestPage := 0
-	for _, pageNo := range candidates {
-		words := pages[pageNo-1]
-		sol, solBox := solutionFromWords(words)
-		var det *detection
-		if img, rerr := renderPage(pdftoppm, path, pageNo, dpi, tmpDir); rerr == nil {
-			var merr error
-			det, merr = maskFromImage(img, dpi, solBox, !sweep)
-			// On a scan the thin cell lines can fall below one pixel at
-			// the working resolution and disappear into the paper. That
-			// is a sampling problem, not a detection one, so a page that
-			// was named by the text layer is worth a second look at the
-			// resolution the crops use anyway.
-			if det == nil && !sweep && dpi < 300 {
-				if hi, herr := renderPage(pdftoppm, path, pageNo, 300, tmpDir); herr == nil {
-					if d2, e2 := maskFromImage(hi, 300, solBox, true); d2 != nil {
-						det, merr = d2, e2
-						if verbose {
-							fmt.Printf("  %s p.%d: found only at 300 dpi\n", key, pageNo)
-						}
-					}
-					os.Remove(hi)
-				}
-			}
-			if merr != nil && det == nil && verbose {
-				fmt.Printf("  %s p.%d mask: %v\n", key, pageNo, merr)
-			}
-			os.Remove(img)
-		} else if verbose {
-			fmt.Printf("  %s p.%d render: %v\n", key, pageNo, rerr)
-		}
-		if verbose {
-			skew := ""
-			if det != nil && det.skew != 0 {
-				skew = fmt.Sprintf(", deskewed by %+.2f deg", det.skew)
-			}
-			fmt.Printf("  %s p.%d: solution=%v mask=%v%s\n", key, pageNo, sol != nil, det != nil, skew)
-		}
-		if sweep {
-			// Without a text layer the page has to be identified from
-			// the image alone. A 16x16 lattice is already distinctive;
-			// OCR confirms the cells really hold hex characters, which
-			// rules out tables and coupon forms.
-			if det == nil {
-				continue
-			}
-			if tesseract != "" {
-				g, oerr := ocrGrid(det, tesseract, tmpDir)
-				if oerr != nil || g.filled < det.m.filled/2 {
-					if verbose {
-						fmt.Printf("  %s p.%d: lattice not confirmed by OCR (%v)\n", key, pageNo, oerr)
-					}
-					continue
-				}
-			}
-			bestSol, bestSolBox, bestDet, bestPage = sol, solBox, det, pageNo
+	// Searching a page in tiles finds a lattice in almost anything, the
+	// photos of the next-issue preview included. So the tiles only get
+	// their turn when no candidate shows a grid in the ordinary way.
+	var found []pageGrids
+	var renderErr error
+	for _, deep := range []bool{false, true} {
+		if deep && (sweep || len(found) > 0) {
 			break
 		}
-		// The Hexadoku always sits in the back of the magazine, while
-		// the contents page up front mentions it too and can carry a
-		// table that passes for a lattice. So a later page always beats
-		// an earlier one, and a page with both grids ends the search.
-		if sol != nil || det != nil {
-			bestSol, bestSolBox, bestDet, bestPage = sol, solBox, det, pageNo
-			if sol != nil && det != nil {
+		for _, pageNo := range candidates {
+			sol, solBox := solutionFromWords(pages[pageNo-1])
+			var det *detection
+			if img, rerr := renderPage(pdftoppm, path, pageNo, dpi, tmpDir); rerr == nil {
+				var merr error
+				det, merr = maskFromImage(img, dpi, solBox, deep)
+				os.Remove(img)
+				// On a scan the thin cell lines can fall below one pixel at
+				// the working resolution and disappear into the paper. That
+				// is a sampling problem, not a detection one, so a page that
+				// was named by the text layer is worth a second look at the
+				// resolution the crops use anyway.
+				if det == nil && !sweep && dpi < 300 {
+					var hi string
+					if hi, rerr = renderPage(pdftoppm, path, pageNo, 300, tmpDir); rerr == nil {
+						if d2, e2 := maskFromImage(hi, 300, solBox, deep); d2 != nil {
+							det, merr = d2, e2
+							if verbose {
+								fmt.Printf("  %s p.%d: found only at 300 dpi\n", key, pageNo)
+							}
+						}
+						os.Remove(hi)
+					} else {
+						renderErr = reportRender(key, pageNo, rerr)
+					}
+				}
+				if merr != nil && det == nil && verbose {
+					fmt.Printf("  %s p.%d mask: %v\n", key, pageNo, merr)
+				}
+			} else {
+				renderErr = reportRender(key, pageNo, rerr)
+			}
+			if verbose {
+				skew := ""
+				if det != nil && det.skew != 0 {
+					skew = fmt.Sprintf(", deskewed by %+.2f deg", det.skew)
+				}
+				fmt.Printf("  %s p.%d: solution=%v mask=%v%s\n", key, pageNo, sol != nil, det != nil, skew)
+			}
+			p := pageGrids{no: pageNo, sol: sol, solBox: solBox, det: det}
+			if sweep {
+				// Without a text layer the page has to be identified from
+				// the image alone. A 16x16 lattice is already distinctive;
+				// OCR confirms the cells really hold hex characters, which
+				// rules out tables and coupon forms.
+				if det == nil {
+					continue
+				}
+				if tesseract != "" {
+					if ok, oerr := p.confirmed(tesseract, tmpDir); !ok {
+						if verbose {
+							fmt.Printf("  %s p.%d: lattice not confirmed by OCR (%v)\n", key, pageNo, oerr)
+						}
+						continue
+					}
+				}
+				found = append(found, p)
 				break
+			}
+			if sol != nil && det != nil {
+				found = []pageGrids{p} // both grids end the search
+				break
+			}
+			if sol != nil || det != nil {
+				found = append(found, p)
 			}
 		}
 	}
-	if bestSol == nil && bestDet == nil {
+	if len(found) == 0 {
+		if renderErr != nil {
+			return fmt.Errorf("no hexadoku grids found, but not every page could be rendered: %w", renderErr)
+		}
 		return fmt.Errorf("no hexadoku grids found")
+	}
+
+	// The Hexadoku always sits in the back of the magazine, while the
+	// contents page up front mentions it too and can carry a table that
+	// passes for a lattice. So a later page beats an earlier one - unless
+	// only the earlier one holds digits that can be read, for a preview of
+	// the next issue may follow.
+	best := found[len(found)-1]
+	if len(found) > 1 && tesseract != "" {
+		for i := len(found) - 1; i >= 0; i-- {
+			ok, oerr := found[i].confirmed(tesseract, tmpDir)
+			if ok {
+				best = found[i]
+				break
+			}
+			if verbose {
+				fmt.Printf("  %s p.%d: lattice not confirmed by OCR (%v)\n", key, found[i].no, oerr)
+			}
+		}
+	}
+	bestSol, bestSolBox, bestDet, bestPage := best.sol, best.solBox, best.det, best.no
+	if renderErr != nil && (bestDet == nil || !sweep && bestSol == nil) {
+		// what is missing may well be on the page that failed
+		return fmt.Errorf("only an incomplete result, nothing written: %w", renderErr)
 	}
 
 	// The page is located at the lower render resolution, but faint
@@ -1094,49 +1166,40 @@ func processPDF(path, outDir, pdftoppm, pdftotext, tesseract string, dpi int, ve
 	var ocrDet *detection
 	const ocrDpi = 300
 	if bestDet != nil {
-		if img, rerr := renderPage(pdftoppm, path, bestPage, ocrDpi, tmpDir); rerr == nil {
-			if d, merr := maskFromImage(img, ocrDpi, bestSolBox, true); merr == nil {
-				// Always prefer the high-resolution detection. Comparing
-				// clue counts across resolutions is wrong: a lattice
-				// fitted to the wrong thing can carry MORE "clues" than
-				// the real grid and would win on count alone.
-				if verbose && d.m.filled != bestDet.m.filled {
-					fmt.Printf("  %s: mask %d clues at %d dpi -> %d clues at %d dpi\n",
-						key, bestDet.m.filled, dpi, d.m.filled, ocrDpi)
-				}
-				ocrDet = d
-				bestDet = d
-			}
-			defer os.Remove(img)
+		img, err := renderPage(pdftoppm, path, bestPage, ocrDpi, tmpDir)
+		if err != nil {
+			return fmt.Errorf("nothing written: %w", reportRender(key, bestPage, err))
 		}
+		if d, merr := maskFromImage(img, ocrDpi, bestSolBox, true); merr == nil {
+			// Always prefer the high-resolution detection. Comparing
+			// clue counts across resolutions is wrong: a lattice
+			// fitted to the wrong thing can carry MORE "clues" than
+			// the real grid and would win on count alone.
+			if verbose && d.m.filled != bestDet.m.filled {
+				fmt.Printf("  %s: mask %d clues at %d dpi -> %d clues at %d dpi\n",
+					key, bestDet.m.filled, dpi, d.m.filled, ocrDpi)
+			}
+			ocrDet = d
+			bestDet = d
+		}
+		os.Remove(img)
 	}
 
 	parts := []string{}
+	results := map[string]string{} // file name suffix -> contents
 	if bestSol != nil {
-		sf := filepath.Join(outDir, key+"_prevsolution.txt")
-		head := fmt.Sprintf("# solution of the previous issue's Hexadoku, printed in Elektor %s (PDF page %d)\n", key, bestPage)
-		if err := os.WriteFile(sf, []byte(head+bestSol.String()), 0o644); err != nil {
-			return err
-		}
+		results["_prevsolution.txt"] = fmt.Sprintf("# solution of the previous issue's Hexadoku, printed in Elektor %s (PDF page %d)\n", key, bestPage) + bestSol.String()
 		parts = append(parts, "solution")
 	}
 	if bestDet != nil {
-		mf := filepath.Join(outDir, key+"_mask.txt")
-		head := fmt.Sprintf("# clue mask of the Elektor %s Hexadoku (PDF page %d), %d clues\n", key, bestPage, bestDet.m.filled)
-		if err := os.WriteFile(mf, []byte(head+bestDet.m.String()), 0o644); err != nil {
-			return err
-		}
+		results["_mask.txt"] = fmt.Sprintf("# clue mask of the Elektor %s Hexadoku (PDF page %d), %d clues\n", key, bestPage, bestDet.m.filled) + bestDet.m.String()
 		parts = append(parts, fmt.Sprintf("mask(%d clues)", bestDet.m.filled))
 	}
 
 	// independent digit OCR on the same high-resolution detection
 	if ocrDet != nil && tesseract != "" {
 		if og, oerr := ocrGrid(ocrDet, tesseract, tmpDir); oerr == nil {
-			of := filepath.Join(outDir, key+"_ocr.txt")
-			head := fmt.Sprintf("# Elektor Hexadoku %s, digits read by tesseract OCR (PDF page %d), %d cells\n", key, bestPage, og.filled)
-			if err := os.WriteFile(of, []byte(head+og.String()), 0o644); err != nil {
-				return err
-			}
+			results["_ocr.txt"] = fmt.Sprintf("# Elektor Hexadoku %s, digits read by tesseract OCR (PDF page %d), %d cells\n", key, bestPage, og.filled) + og.String()
 			parts = append(parts, fmt.Sprintf("ocr(%d cells)", og.filled))
 		} else if verbose {
 			fmt.Printf("  %s ocr: %v\n", key, oerr)
@@ -1145,22 +1208,130 @@ func processPDF(path, outDir, pdftoppm, pdftotext, tesseract string, dpi int, ve
 		// previous-issue solution from the dense lattice
 		if bestSol == nil && ocrDet.dense != nil {
 			if sg, oerr := ocrGrid(ocrDet.dense, tesseract, tmpDir); oerr == nil && sg.filled >= 240 {
-				sf := filepath.Join(outDir, key+"_prevsolution.txt")
-				head := fmt.Sprintf("# solution of a previous issue's Hexadoku, printed in Elektor %s (PDF page %d)\n# read by tesseract OCR from the scan, %d of 256 cells\n", key, bestPage, sg.filled)
-				if err := os.WriteFile(sf, []byte(head+sg.String()), 0o644); err != nil {
-					return err
-				}
+				results["_prevsolution.txt"] = fmt.Sprintf("# solution of a previous issue's Hexadoku, printed in Elektor %s (PDF page %d)\n# read by tesseract OCR from the scan, %d of 256 cells\n", key, bestPage, sg.filled) + sg.String()
 				parts = append(parts, fmt.Sprintf("solution-ocr(%d cells)", sg.filled))
 			} else if verbose {
 				fmt.Printf("  %s solution ocr: %v\n", key, oerr)
 			}
 		}
 	}
+	if err := writeResults(outDir, key, bestPage, results); err != nil {
+		return err
+	}
 	fmt.Printf("ok   %s: p.%d %s\n", key, bestPage, strings.Join(parts, " + "))
 	return nil
 }
 
+// pageGrids is what one page of a PDF holds.
+type pageGrids struct {
+	no     int
+	sol    *grid
+	solBox *ptRect
+	det    *detection
+}
+
+// confirmed reports whether the page holds hex digits and not just lines:
+// a solution comes from the text layer, a lattice needs the OCR.
+func (p pageGrids) confirmed(tesseract, tmpDir string) (bool, error) {
+	if p.sol != nil {
+		return true, nil
+	}
+	g, err := ocrGrid(p.det, tesseract, tmpDir)
+	return err == nil && g.filled >= p.det.m.filled/2, err
+}
+
+// reportRender prints a render error, which leaves the result of a page
+// in doubt whatever else is found, and hands it back.
+func reportRender(key string, page int, err error) error {
+	err = fmt.Errorf("p.%d render: %w", page, err)
+	fmt.Printf("  %s %v\n", key, err)
+	return err
+}
+
+// checkPage reports a page number the PDF does not have. 0 stands for
+// "not given".
+func checkPage(page, pages int) error {
+	if page < 0 || page > pages {
+		return fmt.Errorf("page %d does not exist, the PDF has %d pages", page, pages)
+	}
+	return nil
+}
+
+// The comments of the files written by processPDF and by the repair in
+// chain. Older versions of the latter left the page out.
+var (
+	ownHead = regexp.MustCompile(`^# (?:clue mask of the Elektor|solution of (?:the|a) previous issue's Hexadoku, printed in Elektor|solution printed in Elektor|Elektor Hexadoku) \S+(?:.*\(PDF page (\d+)\))?`)
+	ownNote = regexp.MustCompile(`^# (?:read by tesseract OCR from the scan|\d+ OCR-damaged cells repaired)`)
+)
+
+// writeResults writes the files of an issue. Files of an earlier run that
+// has read another page would be mixed with them by -chain and are
+// removed once the new ones are written. A file with comments of its own is somebody's work: it is
+// neither replaced nor removed.
+func writeResults(outDir, key string, page int, results map[string]string) error {
+	var stale []string
+	for _, suffix := range []string{"_mask.txt", "_ocr.txt", "_prevsolution.txt"} {
+		path := issueFile(outDir, key, suffix)
+		old, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		exists := err == nil
+		own, oldPage := ownResult(string(old))
+		text, isNew := results[suffix]
+		switch {
+		case exists && !own:
+			fmt.Printf("  %s: %s was edited by hand, left untouched\n", key, filepath.Base(path))
+		case isNew:
+			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+				return err
+			}
+		case exists && oldPage == 0:
+			fmt.Printf("  %s: %s of an earlier run left in place, it does not say which page it is from\n", key, filepath.Base(path))
+		case exists && oldPage != page:
+			stale = append(stale, path)
+		}
+	}
+	for _, path := range stale {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		fmt.Printf("  %s: removed %s of an earlier run, which read another page\n", key, filepath.Base(path))
+	}
+	return nil
+}
+
+// ownResult reports whether a file is unchanged output of this program, as
+// far as its comments tell, and the page it was read from (0 if unknown).
+func ownResult(text string) (own bool, page int) {
+	head, rest, _ := strings.Cut(strings.ReplaceAll(text, "\r", ""), "\n")
+	m := ownHead.FindStringSubmatch(head)
+	if m == nil {
+		return false, 0
+	}
+	for _, l := range strings.Split(rest, "\n") {
+		if strings.HasPrefix(l, "#") && !isGridLine(l) && !ownNote.MatchString(l) {
+			return false, 0
+		}
+	}
+	page, _ = strconv.Atoi(m[1])
+	return true, page
+}
+
 // ---------- phase B: chain ----------
+
+// isGridLine reports whether a line is a row of a mask or grid file.
+func isGridLine(s string) bool {
+	if len(s) != 16 {
+		return false
+	}
+	for i := 0; i < 16; i++ {
+		if !isHex(s[i]) && s[i] != '.' && s[i] != '#' {
+			return false
+		}
+	}
+	return true
+}
 
 func readGridFile(path string, wantHash bool) ([16][16]byte, error) {
 	var g [16][16]byte
@@ -1169,17 +1340,6 @@ func readGridFile(path string, wantHash bool) ([16][16]byte, error) {
 		return g, err
 	}
 	row := 0
-	isGridLine := func(s string) bool {
-		if len(s) != 16 {
-			return false
-		}
-		for i := 0; i < 16; i++ {
-			if !isHex(s[i]) && s[i] != '.' && s[i] != '#' {
-				return false
-			}
-		}
-		return true
-	}
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if !isGridLine(line) {
@@ -1206,18 +1366,46 @@ func readGridFile(path string, wantHash bool) ([16][16]byte, error) {
 // the tesseract OCR digits of a puzzle identify its printed solution
 // (>=85% agreement on the clue cells). The typical lag learned from
 // those matches is then applied to masks without usable OCR.
-func chain(outDir, solver string) error {
+//
+// The solver's verdict decides what is written, so without a working
+// solver nothing is touched, and a puzzle file it could not decide about
+// in time stays as it is.
+func chain(outDir, solverPath string) error {
+	if solverPath != "" {
+		if err := solver.Check(solverPath); err != nil {
+			return fmt.Errorf("-chain: %w; nothing changed", err)
+		}
+	}
+	unread := 0
+	// solutions that exist but cannot be used now: damaged files, and those
+	// the solver timed out on
+	undecided := map[string]bool{}
 	loadSet := func(suffix string) map[string][16][16]byte {
 		out := map[string][16][16]byte{}
 		files, _ := filepath.Glob(filepath.Join(outDir, "*"+suffix))
 		for _, f := range files {
-			key := strings.TrimSuffix(filepath.Base(f), suffix)
+			ignore := func(reason any) {
+				fmt.Printf("ignored %s: %v\n", filepath.Base(f), reason)
+				unread++
+			}
+			key := normalizeKey(strings.TrimSuffix(filepath.Base(f), suffix))
 			if _, ok := parseKey(key); !ok {
+				ignore("the name does not start with an issue like 2012-05 or 2012-07_08")
 				continue
 			}
-			if g, err := readGridFile(f, false); err == nil {
-				out[key] = g
+			if _, dup := out[key]; dup {
+				ignore("another file holds the same issue")
+				continue
 			}
+			g, err := readGridFile(f, false)
+			if err != nil {
+				ignore(err)
+				if suffix == "_prevsolution.txt" {
+					undecided[key] = true
+				}
+				continue
+			}
+			out[key] = g
 		}
 		return out
 	}
@@ -1228,7 +1416,7 @@ func chain(outDir, solver string) error {
 	// the solver's input files go here, never into the corpus directory,
 	// where an interrupted run would leave them behind
 	var tmpDir string
-	if solver != "" {
+	if solverPath != "" {
 		d, err := os.MkdirTemp("", "hexchain")
 		if err != nil {
 			return err
@@ -1241,12 +1429,17 @@ func chain(outDir, solver string) error {
 	// Those break the hexadoku property, so the affected cells can be
 	// blanked and recomputed by the solver - provably correct whenever
 	// the remainder is uniquely solvable.
-	if solver != "" {
+	if solverPath != "" {
 		repaired, dropped := 0, 0
 		for k, g := range sols {
-			fixed, n, err := repairSolution(g, solver, tmpDir)
+			fixed, n, err := repairSolution(g, solverPath, tmpDir)
 			if n == 0 {
 				continue
+			}
+			if errors.Is(err, solver.ErrTimeout) {
+				undecided[k] = true
+			} else if err != nil && !errors.Is(err, errNotUnique) {
+				return err
 			}
 			if err != nil {
 				fmt.Printf("drop %s solution: %v\n", k, err)
@@ -1255,8 +1448,14 @@ func chain(outDir, solver string) error {
 				continue
 			}
 			sols[k] = fixed
-			p := filepath.Join(outDir, k+"_prevsolution.txt")
-			head := fmt.Sprintf("# solution printed in Elektor %s\n# %d OCR-damaged cells repaired via the hexadoku constraints\n", k, n)
+			p := issueFile(outDir, k, "_prevsolution.txt")
+			page := ""
+			if old, err := os.ReadFile(p); err != nil {
+				return err
+			} else if own, n := ownResult(string(old)); own && n > 0 {
+				page = fmt.Sprintf(" (PDF page %d)", n)
+			}
+			head := fmt.Sprintf("# solution printed in Elektor %s%s\n# %d OCR-damaged cells repaired via the hexadoku constraints\n", k, page, n)
 			if err := os.WriteFile(p, []byte(head+gridString(fixed)), 0o644); err != nil {
 				return err
 			}
@@ -1274,6 +1473,9 @@ func chain(outDir, solver string) error {
 		seen[k] = true
 	}
 	for k := range sols {
+		seen[k] = true
+	}
+	for k := range undecided {
 		seen[k] = true
 	}
 	for k := range seen {
@@ -1367,25 +1569,15 @@ func chain(outDir, solver string) error {
 		// also carries something that looks like a plain 16x16 lattice -
 		// rebuilding that from a mask would silently replace a correct
 		// 1088-cell puzzle with a wrong 256-cell one.
-		pf := filepath.Join(outDir, mk+".txt")
-		if b, err := os.ReadFile(pf); err == nil {
-			for _, marker := range []string{
-				"transcribed visually",    // read by eye and checked
-				"muraiextract",            // one of the hexamurai
-				"alphaextract",            // the alphanumski or the alphasudoku
-				"cubeextract",             // the hexadocube
-				"pentaextract",            // the penta-hexadoku
-				"not a standalone puzzle", // a documented special format
-			} {
-				if strings.Contains(string(b), marker) {
-					fmt.Printf("keep %s: %s, left untouched\n", mk, marker)
-					b = nil
-					break
-				}
-			}
-			if b == nil {
-				continue
-			}
+		pf := issueFile(outDir, mk, ".txt")
+		old, err := os.ReadFile(pf)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		exists := err == nil
+		if exists && !chainBuilt(string(old)) {
+			fmt.Printf("keep %s: not built by -chain, left untouched\n", mk)
+			continue
 		}
 		mask := masks[mk]
 		solKey, matched := assigned[mk], true
@@ -1403,26 +1595,41 @@ func chain(outDir, solver string) error {
 		// out uniquely solvable. Where OCR could not confirm one, try
 		// the candidates in order of plausibility and let the solver
 		// decide - a wrong pairing practically never solves uniquely.
-		note := ""
-		if solver != "" && !matched {
+		note, unsure := "", ""
+		if solverPath != "" && !matched {
 			var cands []string
 			if solKey != "" {
 				cands = append(cands, solKey)
 			}
 			for d := 1; d <= 6 && pos[mk]+d < len(timeline); d++ {
 				c := timeline[pos[mk]+d]
+				if undecided[c] {
+					unsure = c
+				}
 				if _, ok := sols[c]; ok && c != solKey {
 					cands = append(cands, c)
 				}
 			}
 			solKey = ""
 			for _, c := range cands {
-				if puzzleIsUnique(buildPuzzle(mask, sols[c]), solver, tmpDir) {
+				unique, err := puzzleIsUnique(buildPuzzle(mask, sols[c]), solverPath, tmpDir)
+				if errors.Is(err, solver.ErrTimeout) {
+					unsure = c
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if unique {
 					solKey = c
 					note = fmt.Sprintf("digits from %s_prevsolution (pairing confirmed by unique solvability)", c)
 					break
 				}
 			}
+		}
+		if exists && solKey == "" && unsure != "" {
+			fmt.Printf("keep %s: %s_prevsolution could not be read or judged, left untouched\n", mk, unsure)
+			continue
 		}
 
 		var sb strings.Builder
@@ -1431,7 +1638,7 @@ func chain(outDir, solver string) error {
 			sol := sols[solKey]
 			for r := 0; r < 16; r++ {
 				for c := 0; c < 16; c++ {
-					if mask[r][c] == '#' {
+					if mask[r][c] == '#' && isHex(sol[r][c]) {
 						sb.WriteByte(sol[r][c])
 						clues++
 					} else {
@@ -1457,7 +1664,7 @@ func chain(outDir, solver string) error {
 				sb.WriteByte('\n')
 			}
 			note = "digits from tesseract OCR only (no matching printed solution found)"
-			if solver != "" {
+			if solverPath != "" {
 				var pg [16][16]byte
 				for r := 0; r < 16; r++ {
 					copy(pg[r][:], sb.String()[r*17:r*17+16])
@@ -1466,8 +1673,15 @@ func chain(outDir, solver string) error {
 				if err != nil {
 					return err
 				}
-				fixed, nbad, rerr := repairPuzzle(pg, solver, tmpDir)
+				fixed, nbad, rerr := repairPuzzle(pg, solverPath, tmpDir)
 				os.RemoveAll(tmpDir)
+				if exists && errors.Is(rerr, solver.ErrTimeout) {
+					fmt.Printf("keep %s: %v, left untouched\n", mk, rerr)
+					continue
+				}
+				if rerr != nil && !errors.Is(rerr, solver.ErrTimeout) && !errors.Is(rerr, errNotUnique) {
+					return rerr
+				}
 				if nbad > 0 {
 					if rerr != nil {
 						note += fmt.Sprintf("; %d OCR conflicts NOT repairable (%v)", nbad, rerr)
@@ -1490,6 +1704,13 @@ func chain(outDir, solver string) error {
 			continue
 		}
 
+		want := 0
+		for _, row := range mask {
+			want += bytes.Count(row[:], []byte("#"))
+		}
+		if clues < want {
+			note += fmt.Sprintf("; %d of the %d printed clues missing", want-clues, want)
+		}
 		head := fmt.Sprintf("# Elektor Hexadoku %s (%d clues)\n# %s\n", mk, clues, note)
 		if err := os.WriteFile(pf, []byte(head+sb.String()), 0o644); err != nil {
 			return err
@@ -1497,8 +1718,21 @@ func chain(outDir, solver string) error {
 		fmt.Printf("ok   %s: %d clues (%s)\n", mk, clues, note)
 		built++
 	}
-	fmt.Printf("chain: %d puzzles built, %d skipped\n", built, skipped)
+	fmt.Printf("chain: %d puzzles built, %d skipped", built, skipped)
+	if unread > 0 {
+		fmt.Printf(", %d files ignored", unread)
+	}
+	fmt.Println()
 	return nil
+}
+
+var chainHead = regexp.MustCompile(`^# Elektor Hexadoku \S+ \(\d+ clues\)\n# digits from [^\n]*\n[^#]*$`)
+
+// chainBuilt reports whether a puzzle file is the work of chain alone: it
+// has the two header lines written below and no other comment, which
+// somebody would have added by hand.
+func chainBuilt(text string) bool {
+	return chainHead.MatchString(strings.ReplaceAll(text, "\r", ""))
 }
 
 // ---------- main ----------
@@ -1517,19 +1751,28 @@ func main() {
 	pdftoppm := flag.String("pdftoppm", "pdftoppm", "path to poppler's pdftoppm")
 	pdftotext := flag.String("pdftotext", "", "path to poppler's pdftotext (default: next to pdftoppm)")
 	tesseract := flag.String("tesseract", "", "path to tesseract for independent digit OCR (empty = skip)")
-	solver := flag.String("solver", "./hexadoku.exe", "path to the hexadoku solver, used to repair OCR damage")
+	solverPath := flag.String("solver", "./hexadoku.exe", "path to the hexadoku solver, used to repair OCR damage")
 	flag.IntVar(&forcePage, "page", 0, "examine only this page (for scans whose page was identified elsewhere)")
 	verbose := flag.Bool("v", false, "verbose diagnostics")
 	flag.Parse()
 	if *pdftotext == "" {
 		*pdftotext = filepath.Join(filepath.Dir(*pdftoppm), "pdftotext"+filepath.Ext(*pdftoppm))
 	}
+	if !*doChain && *crops == 0 && *cells == 0 && *assemble == "" && flag.NArg() == 0 {
+		fmt.Fprintln(os.Stderr, "usage: hexextract [options] file.pdf ...\n       hexextract -chain [options]")
+		flag.PrintDefaults()
+		os.Exit(2)
+	}
+	if *crops != 0 && (*bands < 1 || *bands > 16) {
+		fmt.Fprintln(os.Stderr, "-bands must be between 1 and 16, the rows of a grid")
+		os.Exit(2)
+	}
 	if err := os.MkdirAll(*outDir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	if *doChain {
-		if err := chain(*outDir, *solver); err != nil {
+		if err := chain(*outDir, *solverPath); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -1575,20 +1818,39 @@ func main() {
 		fmt.Print(g)
 		return
 	}
+	if *tesseract != "" {
+		// OCR that fails only leaves files out, issue after issue
+		if err := exec.Command(*tesseract, "--version").Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "-tesseract %s: %v\n", *tesseract, err)
+			os.Exit(1)
+		}
+	}
 	ok, fail := 0, 0
+	done := map[string]string{} // issue -> the file it was read from
 	for _, pattern := range flag.Args() {
 		files, _ := filepath.Glob(pattern)
 		if files == nil {
 			files = []string{pattern}
 		}
 		for _, f := range files {
+			// the English and the Dutch edition of an issue would
+			// overwrite each other's results
+			key := issueKey(f)
+			if first, dup := done[key]; dup {
+				fmt.Printf("skip %s: issue %s was already read from %s\n", filepath.Base(f), key, first)
+				continue
+			}
 			if err := processPDF(f, *outDir, *pdftoppm, *pdftotext, *tesseract, *dpi, *verbose); err != nil {
 				fail++
 				fmt.Printf("FAIL %s: %v\n", filepath.Base(f), err)
 			} else {
+				done[key] = filepath.Base(f)
 				ok++
 			}
 		}
 	}
 	fmt.Printf("%d processed, %d failed\n", ok, fail)
+	if fail > 0 {
+		os.Exit(1)
+	}
 }
