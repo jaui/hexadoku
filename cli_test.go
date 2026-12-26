@@ -4,15 +4,18 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 // TestMain lets the test binary stand in for the solver, so that the tests
@@ -126,7 +129,7 @@ func TestTruncatedLayout(t *testing.T) {
 	r := solveFile(t, penta[:strings.LastIndex(penta, "\n")], "-unique")
 	r.want(t, 1, "EUC penta-hexadoku: 39 grid lines, want 40")
 	r = solveFile(t, penta[:len(penta)-1])
-	r.want(t, 1, "line 40 holds 15 cells, the raster has 16 there")
+	r.want(t, 1, "grid row 40 holds 15 cells, the raster has 16 there")
 }
 
 func TestCompactChecksTheCode(t *testing.T) {
@@ -206,6 +209,27 @@ func TestLayoutNames(t *testing.T) {
 	solveFile(t, "# another variant: with letters\n"+puzzleText(t, "elektor/2008-07_08.txt"), "-compact").want(t, 0, "")
 }
 
+// A header in capitals or with a blank before the colon counts as well.
+func TestHeaderSpelling(t *testing.T) {
+	penta := puzzleText(t, "penta_generated.txt")
+	digest := puzzleText(t, "elektor/2011-03.txt")
+	digest = "# Grey : r1c1-c5\n" + digest[strings.Index(digest, "# variant:"):]
+	for _, h := range []string{"# Variant: ", "# variant : ", "#VARIANT\t:"} {
+		r := solveFile(t, replaced(t, penta, "# variant: ", h))
+		r.want(t, 0, "")
+		if !strings.Contains(r.out, "(EUC penta-hexadoku, ") {
+			t.Errorf("%s\n%s", h, r.out)
+		}
+	}
+	want := solveFile(t, digest, "-compact").out
+	r := solveFile(t, strings.NewReplacer("# codes:", "# Codes :", "# block:", "# BLOCK:").Replace(digest), "-compact")
+	r.want(t, 0, "")
+	if r.out != want {
+		t.Errorf("%s\nwant\n%s", r.out, want)
+	}
+	solveFile(t, digest+"# Code: AAAAAA\n", "-compact").want(t, 1, "the header claims the 6 character code AAAAAA for 5 grey cells")
+}
+
 func TestGeneratedLayoutsReadBack(t *testing.T) {
 	r := call(t, "-gen", "samurai", "-count", "2", "-seed", "5")
 	if r.lines("# variant: samurai") != 2 {
@@ -231,6 +255,15 @@ func TestLayoutHeaders(t *testing.T) {
 
 func TestEncodings(t *testing.T) {
 	solveFile(t, "\uFEFF"+puzzleText(t, "penta_generated.txt")).want(t, 0, "") // byte order mark
+	// in UTF-16, as ">" in Windows PowerShell 5.1 writes it
+	text := strings.ReplaceAll(puzzleText(t, "penta_generated.txt"), "\n", "\r\n")
+	for _, order := range []binary.AppendByteOrder{binary.LittleEndian, binary.BigEndian} {
+		data := order.AppendUint16(nil, 0xFEFF)
+		for _, u := range utf16.Encode([]rune(text)) {
+			data = order.AppendUint16(data, u)
+		}
+		solveFile(t, string(data), "-compact").want(t, 0, "")
+	}
 	// a no-break space in Windows-1252 for the first blank of every
 	// indented line
 	samurai := puzzleText(t, "samurai_generated.txt")
@@ -257,6 +290,109 @@ func TestCollectionOptions(t *testing.T) {
 	r.want(t, 0, "")
 	if r.lines("all solutions are unique") != 1 || r.lines("bench: 4 runs of all 3 puzzles, ") != 1 {
 		t.Error(r.out)
+	}
+}
+
+// A puzzle that fails does not keep the ones after it from being solved.
+func TestCollectionGoesOn(t *testing.T) {
+	lines := top95(t)
+	nosol := "12345678.........9" + strings.Repeat(".", 63)
+	for bad, message := range map[string]string{
+		nosol:                                  "puzzle 2: no solution!",
+		lines[1][:80]:                          "line 2: expected 256 (hexadoku) or 81 (sudoku) cells, got 80",
+		strings.ReplaceAll(lines[1], ".", "?"): "line 2: expected 256 (hexadoku) or 81 (sudoku) cells, got 17",
+	} {
+		text := lines[0] + "\n" + bad + "\n" + lines[2] + "\n"
+		r := solveFile(t, text, "-unique", "-bench", "2")
+		if r.code != 1 || !strings.Contains(r.out+r.err, message) || r.lines("2 of 3 solved in") != 1 ||
+			r.lines("all solutions are unique") != 0 || r.lines("bench: 2 runs of the 2 solved puzzles, ") != 1 {
+			t.Error(r.code, r.out, r.err)
+		}
+		r = solveFile(t, text, "-compact")
+		r.want(t, 1, message)
+		if strings.Count(r.out, "\n") != 19 {
+			t.Error(r.out)
+		}
+	}
+	r := solveFile(t, nosol+"\n"+nosol+"\n")
+	r.want(t, 1, "")
+	if r.lines("none of 2 solved") != 1 {
+		t.Error(r.out)
+	}
+	// the hexadoku is too hard for a second, the default puzzle is not
+	r = solveFile(t, defaultPuzzle+"\n"+hardLine+"\n"+defaultPuzzle+"\n", "-timeout", "1")
+	r.want(t, 3, "")
+	if r.lines("puzzle 2: no solution found within the time limit of 1s") != 1 || r.lines("2 of 3 solved in") != 1 {
+		t.Error(r.out)
+	}
+}
+
+// hardLine is a hexadoku that takes the solver very long.
+const hardLine = "....E...C....6..D....F4.5..0.........8.5....0.D.B3.........6...2" +
+	".....9.16C.2....C9D6....8.5..F...8F...................3.0..AE..." +
+	"0.6..27..3.D.1........A......4B....5B..0....D.C..F.....9.E......" +
+	".B.....6..........C.....1......7..3A94.........0561..3...4......"
+
+// Titles are skipped, damaged puzzles reported and all others solved.
+func TestFileIsTakenApart(t *testing.T) {
+	lines := top95(t)
+	grid, grid2 := asGrid(t, lines[0]), asGrid(t, lines[1])
+	short := grid[:len(grid)-4] + "\n"
+	samurai := puzzleText(t, "samurai_generated.txt")
+	samurai = samurai[strings.LastIndex(samurai, "#"):]
+	samurai = samurai[strings.Index(samurai, "\n")+1:]
+	const header = "# variant: samurai\n"
+	const got = "expected 256 (hexadoku) or 81 (sudoku) cells, got "
+	shifted := replaced(t, header+samurai, "\n", "\nToo many lines\n")
+	alfadoku := regexp.MustCompile(`#.*\n`).ReplaceAllString(puzzleText(t, "elektor/2006-07_08.txt"), "")
+	for name, c := range map[string]struct {
+		text   string
+		solved int
+		err    string // "" if there is nothing wrong
+	}{
+		"damaged one after a good one":  {grid + "\n" + short, 1, "p.txt #2: " + got + "78"},
+		"damaged one before a good one": {short + "\n" + grid, 1, "p.txt #1: " + got + "78"},
+		"title and blank line":          {"Hard ones, by Gordon Royle\n\n" + grid, 1, ""},
+		"title":                         {"Hard ones, by Gordon Royle\n" + grid, 1, ""},
+		"title above one line":          {"Hard ones, by Gordon Royle\n" + lines[0], 1, ""},
+		"title above a header":          {"My puzzles\n# variant: sudoku\n" + grid + "\n" + grid2, 2, ""},
+		"title above a layout":          {"My puzzles\n" + header + samurai, 1, ""},
+		"title below the header":        {shifted, 1, ""},
+		"title between layouts":         {header + samurai + "\nPuzzle 2\n" + header + samurai, 2, ""},
+		"grid below a layout":           {header + samurai + "\nNext\n\n" + grid + "\n" + short, 2, "p.txt #2 #2: " + got + "78"},
+		"grid below a wide layout":      {"# variant: alfadoku\n" + alfadoku + "\n" + grid, 2, ""},
+		"title above a wide layout":     {"# variant: alfadoku\nThe Alfadoku, 25 by 25 big\nThe Alfadoku of last year\n" + alfadoku, 1, ""},
+		"grid above a header":           {"First\n" + grid + "\nSecond\n" + header + samurai, 2, ""},
+		"titles with a date":            {"Sudoku 12.12.2026\n\n" + grid + "\nSudoku 13.12.2026\n\n" + grid2, 2, ""},
+		"dates right above":             {"12.12.2026\n" + grid + "\n2026-12-13\n" + grid2, 2, ""},
+		"row that is no date":           {"Title\n1.23.4567\n" + strings.Repeat(".........\n", 8), 1, ""},
+		"x for empty":                   {grid + "\n" + strings.ReplaceAll(grid2, ".", "x") + "\n" + grid, 2, "p.txt #2: " + got + "17"},
+		"wide layout without header":    {grid + "\n" + alfadoku, 1, "p.txt #2: " + got},
+		"label before a line":           {"Puzzle 1: " + lines[0] + "\n" + lines[1] + "\n" + lines[2], 0, "line 1: " + got},
+		"layouts without header":        {samurai + "\n" + samurai, 2, ""},
+		"layout and grid":               {samurai + "\n" + grid, 2, ""},
+		"title above a bare layout":     {"Five grids\n\n" + samurai, 1, ""},
+		"grid in three blocks":          {grid[:30] + "\n" + grid[30:60] + "\n" + grid[60:], 1, ""},
+	} {
+		r := solveFile(t, c.text)
+		code := 0
+		if c.err != "" {
+			code = 1
+		}
+		r.want(t, code, c.err)
+		if n := r.lines("solved in"); n != c.solved {
+			t.Errorf("%s: %d solved, want %d\n%s%s", name, n, c.solved, r.out, r.err)
+		}
+	}
+	// the output of -compact can be read in again
+	r := solveFile(t, samurai+"\n"+samurai, "-compact")
+	if r = solveFile(t, r.out); r.lines("solved in") != 2 {
+		t.Error(r.out, r.err)
+	}
+	// two hexamurai have as many cells as a hexadocube
+	plus := regexp.MustCompile(`#.*\n`).ReplaceAllString(puzzleText(t, "elektor/2011-07_08.txt"), "")
+	if v := variantForText(plus + "\n" + plus); v != nil {
+		t.Error("two hexamurai are taken for a", v.name)
 	}
 }
 
@@ -443,6 +579,30 @@ func TestTimeLimit(t *testing.T) {
 	call(t, "-timeout", "99999999999999").want(t, 0, "")
 }
 
+// The first solution of the Hexamurai of 2011 is found at once if its
+// digits are exchanged in this way, but the proof that there is no other one
+// takes seconds.
+func TestTimeLimitDuringTheProof(t *testing.T) {
+	text := regexp.MustCompile(`#.*\n`).ReplaceAllString(puzzleText(t, "elektor/2011-07_08.txt"), "")
+	var exchange []string
+	for i, ch := range "C017A6F2BE95D843" {
+		exchange = append(exchange, string("0123456789ABCDEF"[i]), string(ch))
+	}
+	text = strings.NewReplacer(exchange...).Replace(text)
+	const limit = "time limit of 1s reached before the solution was proven unique"
+	r := solveFile(t, text, "-unique", "-timeout", "1", "-compact")
+	r.want(t, 3, "p.txt: "+limit+"\n")
+	if strings.Count(r.out, "\n") != 32 {
+		t.Error(r.out)
+	}
+	// nobody knows whether another solution exists
+	r = solveFile(t, "# grey: r1c9-c11\n# code: 000\n"+text, "-unique", "-timeout", "1")
+	r.want(t, 1, " in the first solution found, but the header claims the announced code is 000, which another solution may give\n")
+	if r.lines(limit) != 1 || r.lines("solution is unique") != 0 {
+		t.Error(r.out)
+	}
+}
+
 func TestTimeLimitOfTheProof(t *testing.T) {
 	defer func() { timeLimit = 0; startClock() }()
 	timeLimit = time.Hour
@@ -458,6 +618,66 @@ func TestTimeLimitOfTheProof(t *testing.T) {
 	startClock()
 	if work := *b; !solve(&work) || timeUp {
 		t.Error("not solved within an hour")
+	}
+}
+
+// An option that has no effect is not passed over in silence.
+func TestIgnoredOptions(t *testing.T) {
+	for _, tc := range []struct{ args, want string }{
+		{"-gen 9 -count 0 -bench 3", "-bench is ignored: -gen solves no puzzles\n"},
+		{"-gen 9 -count 0 -unique -timeout 5 -compact", "-compact is ignored: -gen solves no puzzles\n" +
+			"-timeout is ignored: -gen solves no puzzles\n-unique is ignored: -gen solves no puzzles\n"},
+		{"-gen 9 -count 0 p.txt", "the puzzle files are ignored: -gen solves no puzzles\n"},
+		{"-tries 5 -seed 1 -count 2", "-count is ignored without -gen\n-seed is ignored without -gen\n-tries is ignored without -gen\n"},
+		{"-compact -bench 3", "-bench is ignored: -compact prints only the solutions\n"},
+		{"-gen 9 -count 0 -seed 1 -tries 3 -timeout 0", ""},
+		{"-bench 3 -unique -timeout 60", ""},
+	} {
+		if r := call(t, strings.Fields(tc.args)...); r.code != 0 || r.err != tc.want {
+			t.Errorf("%s: exit code %d, standard error\n%s", tc.args, r.code, r.err)
+		}
+	}
+}
+
+// Messages about a layout count the rows of the grid, not the lines of the
+// file, and say so. Huge numbers do not wrap around to valid ones.
+func TestPositions(t *testing.T) {
+	samurai := puzzleText(t, "samurai_generated.txt")
+	samurai = samurai[strings.LastIndex(samurai, "#"):]
+	samurai = samurai[strings.Index(samurai, "\n")+1:]
+	head := "# variant: samurai\n#\n#\n"
+	solveFile(t, head+"11"+samurai[2:]).want(t, 1, "conflicting clue 1 at grid row 1, column 2")
+	wide := puzzleText(t, "elektor/2008-07_08.txt")
+	solveFile(t, replaced(t, wide, "\n.1I6", "\n.1i6")).want(t, 1, "character 'i' at grid row 2, column 3 is not one of")
+	for _, cells := range []string{"r18446744073709551617c1-c2", "c1r1-r18446744073709551618", "r1c99999999999999999999-c2"} {
+		solveFile(t, "# grey: "+cells+"\n"+defaultPuzzle).want(t, 1, "the grey range "+cells+" is not inside the 16x16 raster")
+	}
+}
+
+// Output that cannot be written is no success.
+func TestOutputError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "readonly")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-compact"}, {"-gen", "9", "-count", "1"}} {
+		file, err := os.Open(path) // for reading only
+		if runtime.GOOS != "windows" {
+			file, err = os.OpenFile("/dev/full", os.O_WRONLY, 0)
+		}
+		if err != nil {
+			t.Skip(err)
+		}
+		cmd := exec.Command(os.Args[0], args...)
+		cmd.Env = append(os.Environ(), "HEXADOKU_TEST_CLI=1")
+		cmd.Stdout = file
+		var errOut strings.Builder
+		cmd.Stderr = &errOut
+		_ = cmd.Run()
+		file.Close()
+		if code := cmd.ProcessState.ExitCode(); code != 1 || !strings.HasPrefix(errOut.String(), "cannot write the output: ") {
+			t.Errorf("%v: exit code %d, %s", args, code, errOut.String())
+		}
 	}
 }
 

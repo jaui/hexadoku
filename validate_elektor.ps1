@@ -4,6 +4,10 @@
 #     Where that grid was too OCR-damaged to use for reconstruction, the
 #     comparison still works as evidence: agreement far above chance
 #     confirms both sides, and the few differing cells are the OCR slips.
+#  3. A puzzle that takes its digits from that very solution would pass
+#     whatever is printed on its page. So the digits the OCR read there
+#     (_ocr.txt) must not contradict it, and no two puzzles may have the
+#     same solution.
 #
 # Deliberately sequential. Checking the puzzles side by side was tried and
 # taken out again: most of a run sits in the uniqueness proof of the 2011
@@ -58,6 +62,36 @@ function Best-Match([string[]]$mine) {
     return @($bestKey, $bestHits)
 }
 
+# How many of the digits read by OCR from the page of a puzzle are its
+# clues, and how many cells could be compared.
+function Get-OcrMatch([string]$path, [string]$key) {
+    $ocr = "$Dir\${key}_ocr.txt"
+    if (-not (Test-Path $ocr)) { return @(0, 0) }
+    $a = @(Get-GridLines $path); $b = @(Get-GridLines $ocr)
+    if ($a.Count -ne 16 -or $b.Count -ne 16) { return @(0, 0) }
+    $hits = 0; $n = 0
+    for ($r = 0; $r -lt 16; $r++) {
+        for ($c = 0; $c -lt 16; $c++) {
+            if ($a[$r][$c] -eq '.' -or $b[$r][$c] -eq '.') { continue }
+            $n++
+            if ($a[$r][$c] -eq $b[$r][$c]) { $hits++ }
+        }
+    }
+    return @($hits, $n)
+}
+
+# printed solution -> the puzzle that has it. A second one with the same is
+# a mistake, and only the page can tell which of the two is right.
+$owner = @{}
+function Test-Taken([string]$solution, [string]$key) {
+    if (-not $owner.ContainsKey($solution)) {
+        $owner[$solution] = $key
+        return $false
+    }
+    Write-Host "FAIL $key : has the same printed solution (issue $solution) as $($owner[$solution]), so one of the two is wrong and neither is verified"
+    return $true
+}
+
 $puzzles = Get-ChildItem "$Dir\20??-*.txt" |
     Where-Object { $_.Name -match '^\d{4}-[\d_]+\.txt$' } | Sort-Object Name
 $pass = 0; $warn = 0; $fail = 0; $special = 0
@@ -76,7 +110,7 @@ foreach ($p in $puzzles) {
     # the solver checks that itself - it knows the alphabet, and the codes
     # are six and seven characters over it rather than five hex digits, so
     # the claim regex further down cannot read them.
-    if ($raw -match '(?m)^\s*#\s*variant:\s*(alphanumski|alphasudoku|alfadoku|alphadoku)') {
+    if ($raw -match '(?m)^\s*#\s*variant\s*:\s*(alphanumski|alphasudoku|alfadoku|alphadoku)') {
         $layout = $Matches[1]
         $u = .\hexadoku.exe @limit -unique $p.FullName 2>$null
         if ($LASTEXITCODE -eq 3) {
@@ -145,7 +179,7 @@ foreach ($p in $puzzles) {
             }
             continue
         }
-        if ($raw -match '(?m)^\s*#\s*code:') {
+        if ($raw -match '(?m)^\s*#\s*code\s*:') {
             Write-Host "FAIL $key : $layout does not reproduce the announced code"
             $fail++; continue
         }
@@ -212,14 +246,26 @@ foreach ($p in $puzzles) {
     if ($claim) {
         $confirm = "; the grey cells give $code, the prize code the magazine announced"
     }
+    # a code the magazine announced outweighs a bad scan
+    $ocr = Get-OcrMatch $p.FullName $key
+    if (-not $claim -and $ocr[1] -ge 30 -and 2 * $ocr[0] -lt $ocr[1]) {
+        Write-Host "FAIL $key : only $($ocr[0]) of the $($ocr[1]) digits the OCR read on its page are in the puzzle"
+        $fail++; continue
+    }
+    if (-not $claim -and $header -match 'digits from \S+_prevsolution \(paired by [^)]* alone\)') {
+        Write-Host "WARN $key (unique, but nothing on its page confirms that the solution is its own - unverified)"
+        $warn++; continue
+    }
     $joined = $mine -join "`n"
     if ($exact.ContainsKey($joined)) {
+        if (Test-Taken $exact[$joined] $key) { $pass--; $fail += 2; continue }
         Write-Host "PASS $key (unique, solution printed in issue $($exact[$joined])$confirm)"
         $pass++
         continue
     }
     $m = Best-Match $mine
     if ($m[1] -ge 200) {
+        if (Test-Taken $m[0] $key) { $pass--; $fail += 2; continue }
         Write-Host ("PASS $key (unique; matches the OCR-damaged solution grid of {0} in {1}/256 cells{2})" -f $m[0], $m[1], $confirm)
         $pass++
         continue

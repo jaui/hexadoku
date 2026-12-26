@@ -70,7 +70,7 @@ func runWide(name string, v *wideVariant, text string, bench int, checkUnique bo
 		return failed
 	}
 	if !compact {
-		fmt.Printf("=== %s (%s, %dx%d over %d values, %d clues)\n%s\n",
+		fmt.Fprintf(&stdout, "=== %s (%s, %dx%d over %d values, %d clues)\n%s\n",
 			name, v.name, v.n, v.n, v.nvals, v.ncells-int(g.free), v.render(g))
 	}
 
@@ -96,8 +96,8 @@ func runWide(name string, v *wideVariant, text string, bench int, checkUnique bo
 	if compact {
 		printCompact(v.render(&work))
 	} else {
-		fmt.Print(v.render(&work))
-		fmt.Printf("solved in %v, %d branch nodes\n", elapsed, nodes)
+		fmt.Fprint(&stdout, v.render(&work))
+		fmt.Fprintf(&stdout, "solved in %v, %d branch nodes\n", elapsed, nodes)
 	}
 
 	grey := greyCells{v.greyText, v.greyCode, v.greyString(&work),

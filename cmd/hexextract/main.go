@@ -37,6 +37,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1302,7 +1303,8 @@ func writeResults(outDir, key string, page int, results map[string]string) error
 }
 
 // ownResult reports whether a file is unchanged output of this program, as
-// far as its comments tell, and the page it was read from (0 if unknown).
+// far as its comments and its number of cells tell, and the page it was
+// read from (0 if unknown).
 func ownResult(text string) (own bool, page int) {
 	head, rest, _ := strings.Cut(strings.ReplaceAll(text, "\r", ""), "\n")
 	m := ownHead.FindStringSubmatch(head)
@@ -1314,8 +1316,32 @@ func ownResult(text string) (own bool, page int) {
 			return false, 0
 		}
 	}
+	if !countFits(text) {
+		return false, 0
+	}
 	page, _ = strconv.Atoi(m[1])
 	return true, page
+}
+
+var statedCount = regexp.MustCompile(`(?m)^#.*?\b(\d+)(?: of 256)? (?:clues|cells)\b`)
+
+// countFits reports whether a grid still holds as many cells as its header
+// states; a solution without a number there is complete. If not, somebody
+// has filled in or removed some by hand. A file without a whole grid is
+// damaged, which is another matter.
+func countFits(text string) bool {
+	g, err := parseGrid(text)
+	if err != nil {
+		return true
+	}
+	want, cells := 256, 0
+	if m := statedCount.FindStringSubmatch(text); m != nil {
+		want, _ = strconv.Atoi(m[1])
+	}
+	for _, row := range g {
+		cells += 16 - bytes.Count(row[:], []byte("."))
+	}
+	return cells == want
 }
 
 // ---------- phase B: chain ----------
@@ -1333,20 +1359,28 @@ func isGridLine(s string) bool {
 	return true
 }
 
-func readGridFile(path string, wantHash bool) ([16][16]byte, error) {
-	var g [16][16]byte
+func readGridFile(path string) ([16][16]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return g, err
+		return [16][16]byte{}, err
 	}
+	g, err := parseGrid(string(data))
+	if err != nil {
+		return g, fmt.Errorf("%s: %w", path, err)
+	}
+	return g, nil
+}
+
+func parseGrid(text string) ([16][16]byte, error) {
+	var g [16][16]byte
 	row := 0
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if !isGridLine(line) {
 			continue
 		}
 		if row >= 16 {
-			return g, fmt.Errorf("%s: more than 16 grid rows", path)
+			return g, errors.New("more than 16 grid rows")
 		}
 		for c := 0; c < 16; c++ {
 			g[row][c] = line[c]
@@ -1354,7 +1388,7 @@ func readGridFile(path string, wantHash bool) ([16][16]byte, error) {
 		row++
 	}
 	if row != 16 {
-		return g, fmt.Errorf("%s: got %d rows", path, row)
+		return g, fmt.Errorf("got %d rows", row)
 	}
 	return g, nil
 }
@@ -1367,9 +1401,13 @@ func readGridFile(path string, wantHash bool) ([16][16]byte, error) {
 // (>=85% agreement on the clue cells). The typical lag learned from
 // those matches is then applied to masks without usable OCR.
 //
-// The solver's verdict decides what is written, so without a working
-// solver nothing is touched, and a puzzle file it could not decide about
-// in time stays as it is.
+// The solver's verdict decides what is written, so if the one given does
+// not work nothing is touched.
+//
+// A puzzle file that exists is only replaced by a reading that is surely no
+// worse. In any doubt - an input is damaged, the solver ran out of time,
+// nothing confirms the pairing, clues would get lost - it stays as it is
+// and the reason is printed. It is never removed.
 func chain(outDir, solverPath string) error {
 	if solverPath != "" {
 		if err := solver.Check(solverPath); err != nil {
@@ -1380,6 +1418,7 @@ func chain(outDir, solverPath string) error {
 	// solutions that exist but cannot be used now: damaged files, and those
 	// the solver timed out on
 	undecided := map[string]bool{}
+	unreadOCR := map[string]bool{}
 	loadSet := func(suffix string) map[string][16][16]byte {
 		out := map[string][16][16]byte{}
 		files, _ := filepath.Glob(filepath.Join(outDir, "*"+suffix))
@@ -1397,11 +1436,14 @@ func chain(outDir, solverPath string) error {
 				ignore("another file holds the same issue")
 				continue
 			}
-			g, err := readGridFile(f, false)
+			g, err := readGridFile(f)
 			if err != nil {
 				ignore(err)
-				if suffix == "_prevsolution.txt" {
+				switch suffix {
+				case "_prevsolution.txt":
 					undecided[key] = true
+				case "_ocr.txt":
+					unreadOCR[key] = true
 				}
 				continue
 			}
@@ -1449,11 +1491,18 @@ func chain(outDir, solverPath string) error {
 			}
 			sols[k] = fixed
 			p := issueFile(outDir, k, "_prevsolution.txt")
-			page := ""
-			if old, err := os.ReadFile(p); err != nil {
+			old, err := os.ReadFile(p)
+			if err != nil {
 				return err
-			} else if own, n := ownResult(string(old)); own && n > 0 {
-				page = fmt.Sprintf(" (PDF page %d)", n)
+			}
+			own, pageNo := ownResult(string(old))
+			if !own {
+				fmt.Printf("keep %s: edited by hand, left untouched; its %d damaged cells are repaired for this run only\n", filepath.Base(p), n)
+				continue
+			}
+			page := ""
+			if pageNo > 0 {
+				page = fmt.Sprintf(" (PDF page %d)", pageNo)
 			}
 			head := fmt.Sprintf("# solution printed in Elektor %s%s\n# %d OCR-damaged cells repaired via the hexadoku constraints\n", k, page, n)
 			if err := os.WriteFile(p, []byte(head+gridString(fixed)), 0o644); err != nil {
@@ -1463,6 +1512,22 @@ func chain(outDir, solverPath string) error {
 		}
 		if repaired+dropped > 0 {
 			fmt.Printf("solutions: %d repaired, %d dropped as unrecoverable\n", repaired, dropped)
+		}
+	} else {
+		// nobody can say which of the contradicting characters are wrong
+		for k, g := range sols {
+			bad := conflicts(g, false)
+			for r := range bad {
+				for c := range bad[r] {
+					if bad[r][c] {
+						g[r][c] = '.'
+					}
+				}
+			}
+			if n := countBad(bad); n > 0 {
+				sols[k] = g
+				fmt.Printf("%s solution: %d damaged cells left out, only a solver can repair them\n", k, n)
+			}
 		}
 	}
 
@@ -1495,12 +1560,13 @@ func chain(outDir, solverPath string) error {
 	}
 
 	// OCR-based matching
+	const minOCR = 30 // fewer cells say nothing
 	agreement := func(maskKey, solKey string) (float64, int) {
 		m, o, s := masks[maskKey], ocrs[maskKey], sols[solKey]
 		match, n := 0, 0
 		for r := 0; r < 16; r++ {
 			for c := 0; c < 16; c++ {
-				if m[r][c] == '#' && o[r][c] != '.' && o[r][c] != 0 {
+				if m[r][c] == '#' && isHex(o[r][c]) && isHex(s[r][c]) {
 					n++
 					if o[r][c] == s[r][c] {
 						match++
@@ -1508,7 +1574,7 @@ func chain(outDir, solverPath string) error {
 				}
 			}
 		}
-		if n < 30 {
+		if n < minOCR {
 			return 0, n
 		}
 		return float64(match) / float64(n), n
@@ -1562,6 +1628,12 @@ func chain(outDir, solverPath string) error {
 		fmt.Printf("solution lag: mode %d issue(s), from %d OCR matches\n", lagMode, len(lags))
 	}
 
+	// A solution belongs to one puzzle only.
+	owner := map[string]string{} // solKey -> maskKey
+	for mk, sk := range assigned {
+		owner[sk] = mk
+	}
+
 	built, skipped := 0, 0
 	for _, mk := range maskKeys {
 		// Never overwrite a puzzle that did not come from this chain: a
@@ -1579,57 +1651,90 @@ func chain(outDir, solverPath string) error {
 			fmt.Printf("keep %s: not built by -chain, left untouched\n", mk)
 			continue
 		}
-		mask := masks[mk]
-		solKey, matched := assigned[mk], true
-		if solKey == "" {
-			matched = false
-			if lagMode > 0 && pos[mk]+lagMode < len(timeline) {
-				cand := timeline[pos[mk]+lagMode]
-				if _, ok := sols[cand]; ok {
-					solKey = cand
-				}
-			}
+		keep := func(format string, args ...any) {
+			fmt.Printf("keep %s: %s, left untouched\n", mk, fmt.Sprintf(format, args...))
 		}
+		if exists && unreadOCR[mk] {
+			keep("its _ocr file could not be read")
+			continue
+		}
+		mask := masks[mk]
+		solKey := assigned[mk]
 
-		// A pairing is only trustworthy if the resulting puzzle comes
-		// out uniquely solvable. Where OCR could not confirm one, try
-		// the candidates in order of plausibility and let the solver
-		// decide - a wrong pairing practically never solves uniquely.
+		// Where the OCR could not name the solution, try the candidates in
+		// order of plausibility and let the solver decide. That a pairing
+		// solves uniquely is not proof enough - about one wrong one in
+		// fifty does. So the digits that were read must not speak against
+		// it, and where there are none it must be the only one that fits.
 		note, unsure := "", ""
-		if solverPath != "" && !matched {
+		weak := false // nothing on the page confirms the pairing
+		if solKey == "" {
 			var cands []string
-			if solKey != "" {
-				cands = append(cands, solKey)
+			if lagMode > 0 && pos[mk]+lagMode < len(timeline) {
+				cands = append(cands, timeline[pos[mk]+lagMode])
 			}
+			usual := len(cands)
 			for d := 1; d <= 6 && pos[mk]+d < len(timeline); d++ {
-				c := timeline[pos[mk]+d]
-				if undecided[c] {
-					unsure = c
-				}
-				if _, ok := sols[c]; ok && c != solKey {
+				if c := timeline[pos[mk]+d]; !slices.Contains(cands, c) {
 					cands = append(cands, c)
 				}
 			}
-			solKey = ""
-			for _, c := range cands {
-				unique, err := puzzleIsUnique(buildPuzzle(mask, sols[c]), solverPath, tmpDir)
-				if errors.Is(err, solver.ErrTimeout) {
+			var guesses []string
+			for i, c := range cands {
+				if undecided[c] {
 					unsure = c
+				}
+				if _, ok := sols[c]; !ok || owner[c] != "" {
 					continue
 				}
-				if err != nil {
-					return err
+				score, n := agreement(mk, c)
+				if n >= minOCR && score < 0.5 {
+					continue
 				}
-				if unique {
+				if solverPath == "" {
+					if i >= usual {
+						continue // only the usual lag is worth a guess
+					}
+				} else {
+					unique, err := puzzleIsUnique(buildPuzzle(mask, sols[c]), solverPath, tmpDir)
+					if errors.Is(err, solver.ErrTimeout) {
+						unsure = c
+						continue
+					}
+					if err != nil {
+						return err
+					}
+					if !unique {
+						continue
+					}
+				}
+				if n >= minOCR {
 					solKey = c
-					note = fmt.Sprintf("digits from %s_prevsolution (pairing confirmed by unique solvability)", c)
+					if solverPath != "" {
+						note = fmt.Sprintf("digits from %s_prevsolution (OCR match %.0f%% of %d cells, pairing confirmed by unique solvability)", c, score*100, n)
+					}
 					break
 				}
+				guesses = append(guesses, c)
+			}
+			if solKey == "" && len(guesses) > 1 {
+				unsure = guesses[0]
+				fmt.Printf("%s: several solutions fit and no OCR tells which: %s\n", mk, strings.Join(guesses, ", "))
+			} else if solKey == "" && len(guesses) == 1 {
+				solKey, weak = guesses[0], true
+				how := "unique solvability"
+				if solverPath == "" {
+					how = "the usual lag"
+				}
+				note = fmt.Sprintf("digits from %s_prevsolution (paired by %s alone)", solKey, how)
 			}
 		}
 		if exists && solKey == "" && unsure != "" {
-			fmt.Printf("keep %s: %s_prevsolution could not be read or judged, left untouched\n", mk, unsure)
+			keep("%s_prevsolution could not be read or judged", unsure)
 			continue
+		}
+		if solKey != "" {
+			owner[solKey] = mk
 		}
 
 		var sb strings.Builder
@@ -1676,7 +1781,7 @@ func chain(outDir, solverPath string) error {
 				fixed, nbad, rerr := repairPuzzle(pg, solverPath, tmpDir)
 				os.RemoveAll(tmpDir)
 				if exists && errors.Is(rerr, solver.ErrTimeout) {
-					fmt.Printf("keep %s: %v, left untouched\n", mk, rerr)
+					keep("%v", rerr)
 					continue
 				}
 				if rerr != nil && !errors.Is(rerr, solver.ErrTimeout) && !errors.Is(rerr, errNotUnique) {
@@ -1692,14 +1797,11 @@ func chain(outDir, solverPath string) error {
 					}
 				}
 			}
+		} else if exists {
+			keep("no matching solution and no OCR digits to build it from again")
+			continue
 		} else {
-			// Nothing to build from. Remove a puzzle left over from an
-			// earlier run so it cannot be mistaken for current output.
-			if err := os.Remove(pf); err == nil {
-				fmt.Printf("skip %s: no matching solution and no OCR digits (stale puzzle removed)\n", mk)
-			} else {
-				fmt.Printf("skip %s: no matching solution and no OCR digits\n", mk)
-			}
+			fmt.Printf("skip %s: no matching solution and no OCR digits\n", mk)
 			skipped++
 			continue
 		}
@@ -1712,6 +1814,12 @@ func chain(outDir, solverPath string) error {
 			note += fmt.Sprintf("; %d of the %d printed clues missing", want-clues, want)
 		}
 		head := fmt.Sprintf("# Elektor Hexadoku %s (%d clues)\n# %s\n", mk, clues, note)
+		if exists {
+			if why := worse(string(old), head+sb.String(), mask, solKey, weak); why != "" {
+				keep("%s", why)
+				continue
+			}
+		}
 		if err := os.WriteFile(pf, []byte(head+sb.String()), 0o644); err != nil {
 			return err
 		}
@@ -1729,10 +1837,45 @@ func chain(outDir, solverPath string) error {
 var chainHead = regexp.MustCompile(`^# Elektor Hexadoku \S+ \(\d+ clues\)\n# digits from [^\n]*\n[^#]*$`)
 
 // chainBuilt reports whether a puzzle file is the work of chain alone: it
-// has the two header lines written below and no other comment, which
-// somebody would have added by hand.
+// has the two header lines written below, as many clues as they say and no
+// other comment, which somebody would have added by hand.
 func chainBuilt(text string) bool {
-	return chainHead.MatchString(strings.ReplaceAll(text, "\r", ""))
+	return chainHead.MatchString(strings.ReplaceAll(text, "\r", "")) && countFits(text)
+}
+
+var fromSolution = regexp.MustCompile(`(?m)^# digits from (\S+)_prevsolution `)
+
+// worse says what speaks against replacing the puzzle old, which chain has
+// built before, by the one built now; "" if nothing does. solKey is the
+// solution its digits are from, "" if they come from the OCR alone, and
+// weak means that nothing on the page confirms this solution.
+func worse(old, built string, mask [16][16]byte, solKey string, weak bool) string {
+	was, err := parseGrid(old)
+	if err != nil {
+		return "" // damaged
+	}
+	now, err := parseGrid(built)
+	if err != nil {
+		return err.Error()
+	}
+	if weak {
+		return fmt.Sprintf("nothing confirms that %s_prevsolution is its solution", solKey)
+	}
+	if m := fromSolution.FindStringSubmatch(old); m != nil && solKey == "" {
+		return fmt.Sprintf("its digits are from %s_prevsolution, now there is only the OCR", m[1])
+	}
+	lost := 0
+	for r := range now {
+		for c := range now[r] {
+			if mask[r][c] == '#' && isHex(was[r][c]) && !isHex(now[r][c]) {
+				lost++
+			}
+		}
+	}
+	if lost > 0 {
+		return fmt.Sprintf("it would lose %d of its clues", lost)
+	}
+	return ""
 }
 
 // ---------- main ----------

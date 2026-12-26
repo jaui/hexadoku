@@ -120,6 +120,7 @@ specialized pair:
 | `cube.go` | the six faces of the hexadocube, folded up in 3D |
 | `digest.go` | the block/code assignment layer of the 2011 digest |
 | `grey.go` | the grey answer cells and the prize code announced for them |
+| `split.go` | taking a file apart into its puzzles |
 
 The abstraction is the *unit*: a group of `n` cells that must contain
 every value exactly once. Rows, columns and boxes of a plain grid are
@@ -419,12 +420,14 @@ Usage
 asked for with `-unique`; whatever was found until then is still printed.
 With `-compact` a blank line separates the solutions of several puzzles;
 everything but the grids goes to standard error. `-bench` also works for a
-collection with one puzzle per line.
+collection with one puzzle per line. An option that has no effect, such as
+`-bench` with `-compact` or `-timeout` with `-gen`, is named on standard
+error.
 
 | exit code | meaning |
 | --- | --- |
 | 0 | every puzzle solved |
-| 1 | an unreadable or damaged file, no solution, or a prize code that does not match |
+| 1 | an unreadable file, a damaged puzzle, no solution, a prize code that does not match, or output that cannot be written |
 | 2 | wrong options |
 | 3 | `-timeout` struck, and nothing worse happened |
 
@@ -433,23 +436,28 @@ Puzzle file format (auto-detected):
 - 16x16: hex digits `0-9a-fA-F`, empty cells `.` `*` `_`, other
   characters ignored, `#` starts a comment line
 - 9x9: digits `1-9`, empty cells `0` `.` `*` `_` (81 cells total)
-- collections: one complete puzzle per line (e.g. Norvig's `top95.txt`)
+- collections: one complete puzzle per line (e.g. Norvig's `top95.txt`);
+  the statistics cover the puzzles that were solved
 - 16x16 letter format `a-p` (some puzzle collections) is auto-detected
 - the multi-grid layouts, on a character raster with blanks between the
   grids, by their number of cells: `samurai` 369, `hexamurai-plus` 768,
   `hexamurai` (the pinwheel) 1088, `hexa-samurai` 1216 and `hexadocube`
   1536 — six 16x16 faces on a 64x48 raster, the shared cells drawn once
   per face
-- several puzzles may share a file, separated by blank lines; a header
-  belongs to the puzzle below it. A damaged puzzle is reported with its
-  number and the others are still solved
+- several puzzles may share a file, separated by blank lines, the
+  multi-grid layouts included; a header belongs to the puzzle below it
+- titles — lines with words in them or a date alone — are skipped. What
+  looks like a puzzle but has the wrong number of cells, be it that some
+  are missing or that the empty ones are written as `x` or `?`, is reported
+  with its number or line. Such a puzzle, or one that cannot be solved,
+  makes the exit code 1, and the others are still solved
 - a `# variant: <name>` header line overrides the cell count, which is
   what tells an `euc-penta-hexadoku` from the `hexamurai` it shares its
   geometry with (`hexamurai`, `hexamurai-plus`, `samurai`,
   `hexa-samurai`, `penta-hexadoku`, `hexadocube`, `digest`; `hexadoku`
   and `sudoku` name the plain grids). An unknown name is an error. Like
-  the other headers it counts only at the start of a comment line, and
-  `-gen` writes it before every multi-grid puzzle
+  the other headers it counts only at the start of a comment line, in
+  upper or lower case, and `-gen` writes it before every multi-grid puzzle
 - `digest` additionally reads `# codes:` and `# block: r<row>c<a>-c<b>`
   lines from the same header
 - `alphanumski` (36 lines of 36 characters over `0-9A-Z`),
@@ -460,7 +468,8 @@ Puzzle file format (auto-detected):
   optional `# code:`, in upper or lower case, the claim the solver
   verifies against them. Both work for every layout, but not in a
   collection with one puzzle per line
-- a UTF-8 byte order mark is skipped; a byte that is not UTF-8 counts as `?`
+- UTF-8, with or without a byte order mark, or UTF-16 with one, as `>` in
+  Windows PowerShell 5.1 writes it; a byte that is not UTF-8 counts as `?`
 
 The generator (`-gen`) produces *minimal* puzzles: clues are removed in
 random order while the solution stays unique, so in the result removing
@@ -539,13 +548,20 @@ A new run replaces the results of an earlier one for the same issue, but
 only those `hexextract` wrote itself and only once the new ones exist. An
 issue that fails is reported and makes the exit code 1. `-chain` starts
 the solver once before it touches any puzzle; if that fails, nothing is
-changed.
+changed. In any doubt it keeps a puzzle that exists and says why: when an
+input file is damaged, when nothing confirms the pairing, or when clues
+would get lost. It removes no puzzle and never overwrites a file edited by
+hand, that is one with a comment of its own or with another number of cells
+than its header states.
 
 Phase B pairs each mask with the solution that belongs to it. Elektor
 prints a puzzle's solution about two issues later, but the lag varies,
 so the pairing is found by *content*: the tesseract reading of a puzzle
 identifies its solution by agreement, and the lag learned that way is
-applied to the rest. OCR damage in a solution grid is repaired
+applied to the rest. There the solver has to confirm the pairing, but a
+wrong one comes out uniquely solvable about once in fifty times, so a
+solution that belongs to another puzzle or contradicts the digits that
+were read is ruled out. OCR damage in a solution grid is repaired
 automatically - misread characters violate the hexadoku constraints, so
 the affected cells are blanked and recomputed by the solver, which is
 provably correct whenever the remainder is uniquely solvable.
@@ -554,6 +570,8 @@ Validation is end-to-end (`validate_elektor.ps1`): every reconstructed
 puzzle must be uniquely solvable *and* its solution must equal a
 solution actually printed in some issue — or, where none was ever
 printed, the prize code the magazine announced for the grey answer cells.
+It fails as well if its clues contradict the OCR reading of its own page,
+or if two puzzles have the same printed solution.
 It covers 110 PDFs; the line it prints today is in *Build and test*
 above.
 

@@ -54,7 +54,7 @@ func solution() string {
 
 const (
 	maskHead = "# clue mask of the Elektor %s Hexadoku (PDF page %d), 112 clues\n"
-	ocrHead  = "# Elektor Hexadoku %s, digits read by tesseract OCR (PDF page %d), 112 cells\n"
+	ocrHead  = "# Elektor Hexadoku %s, digits read by tesseract OCR (PDF page %d), 256 cells\n"
 	solHead  = "# solution of the previous issue's Hexadoku, printed in Elektor %s (PDF page %d)\n"
 )
 
@@ -223,6 +223,113 @@ func TestChainCountsMissingClues(t *testing.T) {
 	}
 }
 
+// otherSolution is another complete valid grid.
+func otherSolution() string {
+	return strings.Map(func(r rune) rune {
+		if i := strings.IndexRune("0123456789ABCDEF", r); i >= 0 {
+			return rune("56789ABCDEF01234"[i])
+		}
+		return r
+	}, solution())
+}
+
+// clues returns the cells of a grid that maskGrid leaves.
+func clues(grid string) string {
+	b := []byte(grid)
+	for i, ch := range maskGrid {
+		if ch == '.' {
+			b[i] = '.'
+		}
+	}
+	return string(b)
+}
+
+// Whatever is wrong with the files a puzzle was built from, it stays as it
+// is, and so does a solution somebody has worked on.
+func TestChainKeepsPuzzleInDoubt(t *testing.T) {
+	fromSol := builtPuzzle + clues(solution())
+	fromOCR := "# Elektor Hexadoku 2012-05 (112 clues)\n# digits from tesseract OCR only (no matching printed solution found)\n" + clues(solution())
+	ocr := fmt.Sprintf(ocrHead, "2012-05", 75) + solution()
+	sol := fmt.Sprintf(solHead, "2012-06", 76) + solution()
+	const ocrFile, solFile = "2012-05_ocr.txt", "2012-06_prevsolution.txt"
+	twoWrong := strings.Replace(sol, "\n01", "\n10", 1)
+	for name, c := range map[string]struct {
+		puzzle, ocr, sol string
+		noSolver         bool
+	}{
+		"damaged OCR":                        {fromOCR, ocr[:len(ocr)-3], "", false},
+		"damaged OCR, other solution":        {fromOCR, ocr[:len(ocr)-3], fmt.Sprintf(solHead, "2012-06", 76) + otherSolution(), false},
+		"damaged solution, no solver":        {fromSol, "", sol[:len(sol)-3], true},
+		"damaged solution, no solver, OCR":   {fromSol, ocr, sol[:len(sol)-3], true},
+		"wrong digits, no solver":            {fromSol, ocr, twoWrong, true},
+		"solution is gone":                   {fromSol, ocr, "", false},
+		"both are gone":                      {fromSol, "", "", false},
+		"clues are gone":                     {fromOCR, strings.Replace(strings.Replace(ocr, "\n01", "\n..", 1), "256 cells", "254 cells", 1), "", false},
+		"nothing confirms the pairing":       {fromOCR, "", sol, false},
+		"clue filled in by hand":             {strings.Replace(fromSol, "\n0123456.", "\n01234567", 1), ocr, sol, false},
+		"comment in the damaged solution":    {fromSol, ocr, strings.Replace(sol, "\n01", "\n# my note\n.1", 1), false},
+		"cell of the solution blank by hand": {fromSol, ocr, strings.Replace(sol, "\n01", "\n.1", 1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HEXEXTRACT_FAKE", "unique")
+			files := map[string]string{"2012-05_mask.txt": fmt.Sprintf(maskHead, "2012-05", 75) + maskGrid,
+				"2012-05.txt": c.puzzle, ocrFile: c.ocr, solFile: c.sol}
+			maps.DeleteFunc(files, func(_, text string) bool { return text == "" })
+			dir, path := writeFiles(t, files), os.Args[0]
+			if c.noSolver {
+				path = ""
+			}
+			out := output(t, func() {
+				if err := chain(dir, path); err != nil {
+					t.Error(err)
+				}
+			})
+			got := readFiles(t, dir)
+			if strings.Contains(c.sol, "\n.1") || strings.Contains(c.sol, "note") {
+				// the solution is usable all the same, the fake solver
+				// has a grid of its own
+				delete(got, "2012-05.txt")
+				delete(files, "2012-05.txt")
+			}
+			if !maps.Equal(got, files) || !strings.Contains(out, "keep 2012-0") {
+				t.Errorf("%s\n%v", out, got)
+			}
+		})
+	}
+}
+
+// A puzzle that solves uniquely with the digits of a solution may still
+// belong to another one.
+func TestChainRejectsWrongSolution(t *testing.T) {
+	mask := func(key string) string { return fmt.Sprintf(maskHead, key, 75) + maskGrid }
+	sol := func(key, grid string) string { return fmt.Sprintf(solHead, key, 76) + grid }
+	ocr := func(key string) string { return fmt.Sprintf(ocrHead, key, 75) + solution() }
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  string // in 2012-05.txt, "" if there is none
+	}{
+		"the OCR contradicts it": {map[string]string{"2012-05_mask.txt": mask("2012-05"), "2012-05_ocr.txt": ocr("2012-05"),
+			"2012-06_prevsolution.txt": sol("2012-06", otherSolution())}, "tesseract OCR only"},
+		"it belongs to another puzzle": {map[string]string{"2012-05_mask.txt": mask("2012-05"), "2012-04_mask.txt": mask("2012-04"),
+			"2012-04_ocr.txt": ocr("2012-04"), "2012-06_prevsolution.txt": sol("2012-06", solution())}, ""},
+		"two of them fit": {map[string]string{"2012-05_mask.txt": mask("2012-05"), "2012-06_prevsolution.txt": sol("2012-06", solution()),
+			"2012-07_08_prevsolution.txt": sol("2012-07_08", otherSolution())}, ""},
+		"it is the right one": {map[string]string{"2012-05_mask.txt": mask("2012-05"), "2012-05_ocr.txt": ocr("2012-05"),
+			"2012-06_prevsolution.txt": sol("2012-06", solution()), "2012-07_08_prevsolution.txt": sol("2012-07_08", otherSolution())}, "2012-06_prevsolution (OCR match 100% of 112 cells)"},
+	} {
+		t.Setenv("HEXEXTRACT_FAKE", "unique")
+		dir := writeFiles(t, c.files)
+		out := output(t, func() {
+			if err := chain(dir, os.Args[0]); err != nil {
+				t.Error(err)
+			}
+		})
+		if got, exists := readFiles(t, dir)["2012-05.txt"]; exists != (c.want != "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %s\n%s", name, out, got)
+		}
+	}
+}
+
 func TestChainReportsIgnoredFiles(t *testing.T) {
 	files := archive()
 	files["2012-05_mask.txt"] = strings.Replace(files["2012-05_mask.txt"], "#######.\n", "#######\n", 1)[:300]
@@ -311,6 +418,31 @@ func TestPageOutsideThePDF(t *testing.T) {
 }
 
 // Every row of the grid is in one of the bands, whatever their number.
+// Tesseract reads clues with empty cells between them as one word.
+func TestColumnsOfAWord(t *testing.T) {
+	var vg []float64
+	for i := 0; i <= 16; i++ {
+		vg = append(vg, float64(100+20*i))
+	}
+	// the start of a row in issue 2015-11_12: 5.BE.84..F
+	ink := [16]bool{0: true, 2: true, 3: true, 5: true, 6: true, 9: true}
+	for _, tc := range []struct {
+		text        string
+		left, width float64
+		want        []int
+	}{
+		{"5BE84", 105, 130, []int{0, 2, 3, 5, 6}},
+		{"F", 285, 10, []int{9}},
+		{"BE", 145, 30, []int{2, 3}},
+		{"5BE8", 105, 130, []int{1, 2, 4, 5}}, // one was not read: spread evenly
+		{"84", 90, 20, []int{-1, 0}},          // begins left of the grid
+	} {
+		if got := columnsOf(tc.text, tc.left, tc.width, vg, &ink); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: columns %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
 func TestCropBands(t *testing.T) {
 	bm := &bitmap{w: 170, h: 170, lum: make([]uint8, 170*170)}
 	var lines []float64

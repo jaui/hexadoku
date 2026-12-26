@@ -511,6 +511,7 @@ func (v *wideVariant) parse(text string) (*wboard, error) {
 	if v.builderr != nil {
 		return nil, v.builderr
 	}
+	text = rowsOf(text, v.n, v.n)
 	g := v.newBoard()
 	row := 0
 	for _, line := range strings.Split(stripComments(text), "\n") {
@@ -522,7 +523,7 @@ func (v *wideVariant) parse(text string) (*wboard, error) {
 			return nil, fmt.Errorf("%s: more than %d grid lines", v.name, v.n)
 		}
 		if len(line) != v.n {
-			return nil, fmt.Errorf("%s: line %d holds %d characters, want %d",
+			return nil, fmt.Errorf("%s: grid row %d holds %d characters, want %d",
 				v.name, row+1, len(line), v.n)
 		}
 		for c := 0; c < v.n; c++ {
@@ -531,7 +532,7 @@ func (v *wideVariant) parse(text string) (*wboard, error) {
 				continue
 			}
 			if t == chNone {
-				return nil, fmt.Errorf("%s: character %q at line %d, column %d is not one of %s",
+				return nil, fmt.Errorf("%s: character %q at grid row %d, column %d is not one of %s",
 					v.name, line[c], row+1, c+1, v.alphabet)
 			}
 			if err := v.place(g, row*v.n+c, uint8(t), row+1, c+1); err != nil {
@@ -549,10 +550,10 @@ func (v *wideVariant) parse(text string) (*wboard, error) {
 func (v *wideVariant) place(g *wboard, k int, val uint8, line, col int) error {
 	if v.cand(g, k)&(1<<val) == 0 {
 		if v.allow[k]&(1<<val) == 0 {
-			return fmt.Errorf("clue %c at line %d, column %d breaks the rule that %s",
+			return fmt.Errorf("clue %c at grid row %d, column %d breaks the rule that %s",
 				charOfIn(v.alphabet, val), line, col, v.narrowed)
 		}
-		return fmt.Errorf("conflicting clue %c at line %d, column %d",
+		return fmt.Errorf("conflicting clue %c at grid row %d, column %d",
 			charOfIn(v.alphabet, val), line, col)
 	}
 	v.assign(g, k, val)

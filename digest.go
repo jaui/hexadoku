@@ -39,7 +39,7 @@ func digestVariant(text string) *variant {
 	v := gridVariant(maxSize)
 	v.name = "hexadoku digest"
 	for _, line := range strings.Split(text, "\n") {
-		if rest, ok := headerValue(line, "codes:"); ok {
+		if rest, ok := headerValue(line, "codes"); ok {
 			for _, f := range strings.Fields(rest) {
 				code := make([]uint8, 0, len(f))
 				for i := 0; i < len(f); i++ {
@@ -54,7 +54,7 @@ func digestVariant(text string) *variant {
 			}
 			continue
 		}
-		if rest, ok := headerValue(line, "block:"); ok {
+		if rest, ok := headerValue(line, "block"); ok {
 			var row, c0, c1 int
 			if _, err := fmt.Sscanf(strings.TrimSpace(rest), "r%dc%d-c%d", &row, &c0, &c1); err != nil {
 				v.builderr = fmt.Errorf("digest: cannot read the block %q", strings.TrimSpace(rest))

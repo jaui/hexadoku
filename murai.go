@@ -154,17 +154,25 @@ var namedVariants = map[string]func() *variant{
 // count is of characters on the raster, so the hexadocube counts its
 // shared cells once per face, as the development draws them.
 func variantFor(ncells int) *variant {
+	if build := layoutFor(ncells); build != nil {
+		return build()
+	}
+	return nil
+}
+
+// layoutFor returns what builds that layout.
+func layoutFor(ncells int) func() *variant {
 	switch ncells {
 	case 5*maxSize*maxSize - 4*128: // 768, Elektor's plus
-		return hexamuraiPlusVariant()
+		return hexamuraiPlusVariant
 	case 5*maxSize*maxSize - 4*3*4*4: // 1088, Elektor's pinwheel
-		return hexamuraiVariant()
+		return hexamuraiVariant
 	case 5*maxSize*maxSize - 4*4*4: // 1216, symmetric cross
-		return samuraiVariant(maxSize)
+		return func() *variant { return samuraiVariant(maxSize) }
 	case 6 * maxSize * maxSize: // 1536 drawn cells, 1352 on the cube
-		return hexadocubeVariant()
+		return hexadocubeVariant
 	case 5*9*9 - 4*3*3: // 369
-		return samuraiVariant(9)
+		return func() *variant { return samuraiVariant(9) }
 	}
 	return nil
 }
@@ -172,7 +180,7 @@ func variantFor(ncells int) *variant {
 // variantName returns the layout a "# variant: name" line asks for, in
 // lower case, or "" if the line is no such header.
 func variantName(line string) string {
-	if rest, ok := headerValue(line, "variant:"); ok {
+	if rest, ok := headerValue(line, "variant"); ok {
 		if f := strings.Fields(rest); len(f) > 0 {
 			return strings.ToLower(f[0])
 		}
@@ -209,44 +217,17 @@ func variantForText(text string) *variant {
 		v.readGrey(text)
 		return v
 	}
-	total := countAllTokens(text)
-	if severalPlainGrids(text, total) {
+	if severalPuzzles(text) {
 		return nil
 	}
-	v := variantFor(total)
+	v := variantFor(countAllTokens(text))
+	if v == nil {
+		v = variantFor(countAllTokens(withoutTitles(text, 0)))
+	}
 	if v != nil {
 		v.readGrey(text)
 	}
 	return v
-}
-
-// severalPlainGrids reports whether a text holds nothing but two or more
-// plain sudoku or hexadoku grids, one per line or separated by blank
-// lines. Their cells can add up to a layout's count - three hexadokus
-// make the 768 of the hexamurai plus, six the 1536 of the hexadocube -
-// so for them the count must not decide.
-func severalPlainGrids(text string, total int) bool {
-	nothingElse := func(grids []string) bool {
-		count, n := 0, 0
-		for _, g := range grids {
-			if isPuzzle(g) {
-				count++
-				n += countAllTokens(g)
-			}
-		}
-		return count > 1 && n == total
-	}
-	blocks, _ := splitBlocks(text)
-	return nothingElse(strings.Split(stripComments(text), "\n")) || nothingElse(blocks)
-}
-
-// countAllTokens counts the puzzle cells in a whole text.
-func countAllTokens(text string) int {
-	n := 0
-	for _, l := range strings.Split(stripComments(text), "\n") {
-		n += countTokens(l)
-	}
-	return n
 }
 
 func runVariant(name string, v *variant, text string, bench int, checkUnique bool) outcome {
@@ -256,7 +237,7 @@ func runVariant(name string, v *variant, text string, bench int, checkUnique boo
 		return failed
 	}
 	if !compact {
-		fmt.Printf("=== %s (%s, %d cells, %d clues)\n%s\n",
+		fmt.Fprintf(&stdout, "=== %s (%s, %d cells, %d clues)\n%s\n",
 			name, v.name, v.ncells, v.ncells-int(g.free), v.render(g))
 	}
 
@@ -282,18 +263,18 @@ func runVariant(name string, v *variant, text string, bench int, checkUnique boo
 	if compact {
 		printCompact(v.render(&work))
 	} else {
-		fmt.Print(v.render(&work))
-		fmt.Printf("solved in %v, %d branch nodes\n", elapsed, nodes)
+		fmt.Fprint(&stdout, v.render(&work))
+		fmt.Fprintf(&stdout, "solved in %v, %d branch nodes\n", elapsed, nodes)
 	}
 	if len(v.blocks) > 0 && !compact {
-		fmt.Println("blocks and the codes they took:")
+		fmt.Fprintln(&stdout, "blocks and the codes they took:")
 		for b, c := range v.assignmentOf(&work) {
 			k := v.blocks[b][0]
 			name := "?"
 			if c >= 0 {
 				name = v.codeString(c)
 			}
-			fmt.Printf("  r%dc%d-c%d  %s\n", k/v.width+1, k%v.width+1,
+			fmt.Fprintf(&stdout, "  r%dc%d-c%d  %s\n", k/v.width+1, k%v.width+1,
 				k%v.width+len(v.blocks[b]), name)
 		}
 	}

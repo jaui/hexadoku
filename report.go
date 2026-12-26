@@ -3,9 +3,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
+	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -58,6 +61,50 @@ func checkClock() bool {
 	return true
 }
 
+// ---------------- the output ----------------
+
+// stdout is the standard output. Nobody looks at the result of every print,
+// so it remembers the first error and writes nothing after it.
+var stdout output
+
+type output struct{ err error }
+
+func (o *output) Write(p []byte) (int, error) {
+	if o.err != nil {
+		return 0, o.err
+	}
+	n, err := os.Stdout.Write(p)
+	o.err = err
+	return n, err
+}
+
+// failure says why the output is incomplete. It is no failure if nobody
+// reads it any more ("hexadoku ... | head") or if there is no standard
+// output at all.
+func (o *output) failure() error {
+	var errno syscall.Errno
+	if errors.As(o.err, &errno) {
+		switch {
+		case runtime.GOOS == "windows" && (errno == 109 || errno == 232 || errno == 6): // ERROR_BROKEN_PIPE, _NO_DATA, _INVALID_HANDLE
+			return nil
+		case errno == syscall.EPIPE, errno == syscall.EBADF:
+			return nil
+		}
+		return errno
+	}
+	return o.err
+}
+
+// exit ends the program with the given code, or with 1 if the output could
+// not be written.
+func exit(code int) {
+	if err := stdout.failure(); err != nil {
+		fmt.Fprintf(os.Stderr, "cannot write the output: %v\n", err)
+		code = failed.exitCode()
+	}
+	os.Exit(code)
+}
+
 // ---------------- the report ----------------
 
 // warn prints a finding the caller asked for, such as a second solution.
@@ -67,20 +114,21 @@ func warn(name, msg string) {
 	if compact {
 		fmt.Fprintf(os.Stderr, "%s: %s\n", name, msg)
 	} else {
-		fmt.Println(msg)
+		fmt.Fprintln(&stdout, msg)
 	}
 }
 
 var solutions int // printed so far with -compact
 
 // printCompact prints a solution for -compact. A blank line keeps it apart
-// from the one before, so that the output can be read in again.
+// from the one before, so that the output can be read in again. Only the
+// wide layouts cannot do without their "# variant:" line, which is not in it.
 func printCompact(grid string) {
 	if solutions > 0 {
-		fmt.Println()
+		fmt.Fprintln(&stdout)
 	}
 	solutions++
-	fmt.Print(grid)
+	fmt.Fprint(&stdout, grid)
 }
 
 // reportUnsolved says why there is no solution to print.
@@ -93,7 +141,7 @@ func reportUnsolved(name string, elapsed time.Duration) outcome {
 		warn(name, fmt.Sprintf("no solution (%v, %d branch nodes)", elapsed, nodes))
 	}
 	if !compact {
-		fmt.Println()
+		fmt.Fprintln(&stdout)
 	}
 	return result
 }
@@ -122,17 +170,21 @@ func reportSolution(name string, grey greyCells, checkUnique bool, nsol, bench i
 	case grey.code != "" && grey.got != grey.code:
 		result = failed
 		if checkUnique && (proofCut || nsol > 1 && !pinned) {
-			fmt.Fprintf(os.Stderr, "%s: grey cells %s give %s in the first of several solutions, but the header claims "+
-				"the announced code is %s, which another solution may give\n", name, grey.ranges, grey.got, grey.code)
+			first := "in the first of several solutions"
+			if proofCut {
+				first = "in the first solution found"
+			}
+			fmt.Fprintf(os.Stderr, "%s: grey cells %s give %s %s, but the header claims "+
+				"the announced code is %s, which another solution may give\n", name, grey.ranges, grey.got, first, grey.code)
 			break
 		}
 		fmt.Fprintf(os.Stderr, "%s: grey cells %s give %s, but the header claims "+
 			"the announced code is %s\n", name, grey.ranges, grey.got, grey.code)
 	case compact:
 	case grey.code == "":
-		fmt.Printf("grey cells %s give %s\n", grey.ranges, grey.got)
+		fmt.Fprintf(&stdout, "grey cells %s give %s\n", grey.ranges, grey.got)
 	default:
-		fmt.Printf("grey cells %s give %s, the code the magazine announced\n", grey.ranges, grey.got)
+		fmt.Fprintf(&stdout, "grey cells %s give %s, the code the magazine announced\n", grey.ranges, grey.got)
 	}
 
 	switch {
@@ -149,7 +201,7 @@ func reportSolution(name string, grey greyCells, checkUnique bool, nsol, bench i
 			result = max(result, expired)
 		}
 	case !compact:
-		fmt.Println("solution is unique")
+		fmt.Fprintln(&stdout, "solution is unique")
 	}
 	if compact {
 		return result
@@ -162,8 +214,8 @@ func reportSolution(name string, grey greyCells, checkUnique bool, nsol, bench i
 			solveAgain()
 		}
 		elapsed := time.Since(start)
-		fmt.Printf("bench: %d runs, %v total, %v per solve\n", bench, elapsed, elapsed/time.Duration(bench))
+		fmt.Fprintf(&stdout, "bench: %d runs, %v total, %v per solve\n", bench, elapsed, elapsed/time.Duration(bench))
 	}
-	fmt.Println()
+	fmt.Fprintln(&stdout)
 	return result
 }

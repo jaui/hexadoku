@@ -74,23 +74,31 @@ func step(a, b int) int {
 	return 1
 }
 
+// atoi reads a number. Instead of overflowing, one too large for any raster
+// is cut to a value that is so as well.
 func atoi(s string) int {
 	n := 0
 	for _, ch := range s {
-		n = n*10 + int(ch-'0')
+		n = min(n*10+int(ch-'0'), 1<<20)
 	}
 	return n
 }
 
-// headerValue returns what follows the keyword key in a comment line. The
-// keyword has to open the comment: a sentence that happens to hold
-// "variant:" or "codes:" is no header.
+// headerValue returns what follows the keyword key and its colon in a
+// comment line. The keyword has to open the comment: a sentence that
+// happens to hold "variant:" or "codes:" is no header. It may be written in
+// capitals and with blanks before the colon - passing such a header over
+// would mean to solve by the wrong rules without a word.
 func headerValue(line, key string) (string, bool) {
 	line = strings.TrimSpace(line)
 	if !strings.HasPrefix(line, "#") {
 		return "", false
 	}
-	return strings.CutPrefix(strings.TrimLeft(line, "# \t"), key)
+	line = strings.TrimLeft(line, "# \t")
+	if len(line) < len(key) || upperASCII(line[:len(key)]) != upperASCII(key) {
+		return "", false
+	}
+	return strings.CutPrefix(strings.TrimLeft(line[len(key):], " \t"), ":")
 }
 
 func upperASCII(s string) string {
@@ -108,7 +116,7 @@ func upperASCII(s string) string {
 // no grid covers the position.
 func greyHeader(text string, width, height int, toCell func(r, c int) int) (cells []int, ranges string, code string, err error) {
 	for _, line := range strings.Split(text, "\n") {
-		if rest, ok := headerValue(line, "grey:"); ok {
+		if rest, ok := headerValue(line, "grey"); ok {
 			rc, canon, perr := parseGreyRange(rest, width, height)
 			if perr != nil {
 				return nil, "", "", perr
@@ -116,7 +124,7 @@ func greyHeader(text string, width, height int, toCell func(r, c int) int) (cell
 			for _, p := range rc {
 				k := toCell(p[0], p[1])
 				if k < 0 {
-					return nil, "", "", fmt.Errorf("grey cell at line %d, column %d lies outside every grid", p[0]+1, p[1]+1)
+					return nil, "", "", fmt.Errorf("grey cell at grid row %d, column %d lies outside every grid", p[0]+1, p[1]+1)
 				}
 				cells = append(cells, k)
 			}
@@ -126,7 +134,7 @@ func greyHeader(text string, width, height int, toCell func(r, c int) int) (cell
 			ranges += canon
 			continue
 		}
-		if rest, ok := headerValue(line, "code:"); ok {
+		if rest, ok := headerValue(line, "code"); ok {
 			if f := strings.Fields(rest); len(f) > 0 {
 				code = upperASCII(f[0]) // as the solution is printed
 			}

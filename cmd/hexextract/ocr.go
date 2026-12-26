@@ -12,6 +12,39 @@ import (
 	"strings"
 )
 
+// lineOf returns the row or column between the given grid lines that a
+// position lies in, or -1.
+func lineOf(lines []float64, at float64) int {
+	for k := 0; k < 16; k++ {
+		if at >= lines[k] && at < lines[k+1] {
+			return k
+		}
+	}
+	return -1
+}
+
+// columnsOf tells the columns of the characters of a word that begins at
+// left. Tesseract takes neighbouring clues for one word, whatever empty
+// cells lie between them. If the word covers as many cells with ink as it
+// has characters, these are the ones. Otherwise the characters are taken to
+// be spread evenly.
+func columnsOf(text string, left, width float64, vg []float64, ink *[16]bool) []int {
+	var cols []int
+	for k := 0; k < 16; k++ {
+		if at := (vg[k] + vg[k+1]) / 2; ink[k] && at >= left && at < left+width {
+			cols = append(cols, k)
+		}
+	}
+	if len(cols) == len(text) {
+		return cols
+	}
+	cols = make([]int, len(text))
+	for i := range cols {
+		cols[i] = lineOf(vg, left+width*(float64(i)+0.5)/float64(len(text)))
+	}
+	return cols
+}
+
 // ocrGrid reads the puzzle digits with tesseract. The puzzle region is
 // cropped, binarized and the grid lines are whitened, then tesseract
 // runs once over the whole region; its TSV output carries bounding
@@ -88,22 +121,13 @@ func ocrGrid(det *detection, tesseract, tmpDir string) (*grid, error) {
 		if text == "" {
 			continue
 		}
-		for i := 0; i < len(text); i++ {
-			if !isHex(text[i]) {
-				continue
-			}
-			cx := float64(x0+left) + float64(width)*(float64(i)+0.5)/float64(len(text))
-			cy := float64(y0+top) + float64(height)/2
-			col, row := -1, -1
-			for k := 0; k < 16; k++ {
-				if cx >= vg[k] && cx < vg[k+1] {
-					col = k
-				}
-				if cy >= hg[k] && cy < hg[k+1] {
-					row = k
-				}
-			}
-			if col < 0 || row < 0 {
+		row := lineOf(hg, float64(y0+top)+float64(height)/2)
+		if row < 0 {
+			continue
+		}
+		cols := columnsOf(text, float64(x0+left), float64(width), vg, &det.m.given[row])
+		for i, col := range cols {
+			if col < 0 || !isHex(text[i]) {
 				continue
 			}
 			if g.cells[row][col] == 0 {

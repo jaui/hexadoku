@@ -235,6 +235,7 @@ func (v *variant) parse(text string) (*gboard, error) {
 	if v.builderr != nil {
 		return nil, v.builderr
 	}
+	text = rowsOf(text, v.height, 0)
 	g := v.newBoard()
 	if v.tokens {
 		k := 0
@@ -277,11 +278,11 @@ func (v *variant) parse(text string) (*gboard, error) {
 				continue
 			}
 			if c >= v.width {
-				return nil, fmt.Errorf("%s: line %d is wider than %d columns", v.name, row+1, v.width)
+				return nil, fmt.Errorf("%s: grid row %d is wider than %d columns", v.name, row+1, v.width)
 			}
 			k := v.cellAt(row, c)
 			if k < 0 {
-				return nil, fmt.Errorf("%s: character %q at line %d column %d lies outside every grid",
+				return nil, fmt.Errorf("%s: character %q at grid row %d, column %d lies outside every grid",
 					v.name, line[c], row+1, c+1)
 			}
 			seen++
@@ -299,7 +300,7 @@ func (v *variant) parse(text string) (*gboard, error) {
 			}
 		}
 		if seen != want {
-			return nil, fmt.Errorf("%s: line %d holds %d cells, the raster has %d there",
+			return nil, fmt.Errorf("%s: grid row %d holds %d cells, the raster has %d there",
 				v.name, row+1, seen, want)
 		}
 		row++
@@ -319,16 +320,16 @@ func (v *variant) place(g *gboard, k int, val uint8, line, col int) error {
 		if have == val {
 			return nil
 		}
-		return fmt.Errorf("clue %c at line %d, column %d contradicts the %c "+
+		return fmt.Errorf("clue %c at grid row %d, column %d contradicts the %c "+
 			"in the same cell on the neighbouring face",
 			charOf(v.nvals, val), line, col, charOf(v.nvals, have))
 	}
 	if v.cand(g, k)&(1<<val) == 0 {
 		if v.allow[k]&(1<<val) == 0 {
-			return fmt.Errorf("clue %c at line %d, column %d is on the wrong "+
+			return fmt.Errorf("clue %c at grid row %d, column %d is on the wrong "+
 				"colour for the chequerboard", charOf(v.nvals, val), line, col)
 		}
-		return fmt.Errorf("conflicting clue %c at line %d, column %d",
+		return fmt.Errorf("conflicting clue %c at grid row %d, column %d",
 			charOf(v.nvals, val), line, col)
 	}
 	v.assign(g, k, val)
