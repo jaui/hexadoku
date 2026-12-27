@@ -217,24 +217,29 @@ func variantForText(text string) *variant {
 		v.readGrey(text)
 		return v
 	}
-	if severalPuzzles(text) {
-		return nil
-	}
 	v := variantFor(countAllTokens(text))
 	if v == nil {
 		v = variantFor(countAllTokens(withoutTitles(text, 0)))
 	}
-	if v != nil {
-		v.readGrey(text)
+	if v == nil || severalPuzzles(text, v) {
+		return nil
 	}
+	v.readGrey(text)
 	return v
 }
 
-func runVariant(name string, v *variant, text string, bench int, checkUnique bool) outcome {
+func runVariant(name string, v *variant, text string, above *variant, bench int, checkUnique bool) outcome {
 	g, err := v.parse(text)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
 		return failed
+	}
+	if above != nil && above.ncells == v.ncells {
+		check := *g
+		startClock()
+		if headerForgotten(name, v.name, v.count(&check, 2, nil), above) {
+			return failed
+		}
 	}
 	if !compact {
 		fmt.Fprintf(&stdout, "=== %s (%s, %d cells, %d clues)\n%s\n",

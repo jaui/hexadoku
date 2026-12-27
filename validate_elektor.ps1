@@ -80,17 +80,10 @@ function Get-OcrMatch([string]$path, [string]$key) {
     return @($hits, $n)
 }
 
-# printed solution -> the puzzle that has it. A second one with the same is
-# a mistake, and only the page can tell which of the two is right.
-$owner = @{}
-function Test-Taken([string]$solution, [string]$key) {
-    if (-not $owner.ContainsKey($solution)) {
-        $owner[$solution] = $key
-        return $false
-    }
-    Write-Host "FAIL $key : has the same printed solution (issue $solution) as $($owner[$solution]), so one of the two is wrong and neither is verified"
-    return $true
-}
+# The puzzles that have a printed solution, and which one. Several with the
+# same are a mistake, and only the page can tell which of them is right. So
+# they are judged when all are known, after the loop.
+$matched = @()
 
 $puzzles = Get-ChildItem "$Dir\20??-*.txt" |
     Where-Object { $_.Name -match '^\d{4}-[\d_]+\.txt$' } | Sort-Object Name
@@ -258,16 +251,14 @@ foreach ($p in $puzzles) {
     }
     $joined = $mine -join "`n"
     if ($exact.ContainsKey($joined)) {
-        if (Test-Taken $exact[$joined] $key) { $pass--; $fail += 2; continue }
-        Write-Host "PASS $key (unique, solution printed in issue $($exact[$joined])$confirm)"
-        $pass++
+        $matched += [pscustomobject]@{ Key = $key; Solution = $exact[$joined]
+            Text = "unique, solution printed in issue $($exact[$joined])$confirm" }
         continue
     }
     $m = Best-Match $mine
     if ($m[1] -ge 200) {
-        if (Test-Taken $m[0] $key) { $pass--; $fail += 2; continue }
-        Write-Host ("PASS $key (unique; matches the OCR-damaged solution grid of {0} in {1}/256 cells{2})" -f $m[0], $m[1], $confirm)
-        $pass++
+        $matched += [pscustomobject]@{ Key = $key; Solution = $m[0]
+            Text = "unique; matches the OCR-damaged solution grid of $($m[0]) in $($m[1])/256 cells$confirm" }
         continue
     }
     if ($claim) {
@@ -277,6 +268,15 @@ foreach ($p in $puzzles) {
     }
     Write-Host "WARN $key (unique, but no printed solution matches - unverified)"
     $warn++
+}
+foreach ($p in $matched) {
+    $others = @($matched | Where-Object { $_.Solution -eq $p.Solution -and $_.Key -ne $p.Key } | ForEach-Object Key)
+    if ($others.Count -gt 0) {
+        Write-Host "FAIL $($p.Key) : has the same printed solution (issue $($p.Solution)) as $($others -join ', '), so only one of them can be right and none is verified"
+        $fail++; continue
+    }
+    Write-Host "PASS $($p.Key) ($($p.Text))"
+    $pass++
 }
 Write-Host "validation: $pass verified, $warn unverified, $fail fail, $special special format"
 if ($fail -gt 0) { exit 1 }

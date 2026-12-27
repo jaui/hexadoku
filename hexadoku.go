@@ -195,6 +195,9 @@ func parse(s string) (*board, error) {
 		default:
 			return nil, fmt.Errorf("expected 256 (hexadoku) or 81 (sudoku) cells, got %d", len(chars))
 		}
+		if c := strayCells(s, size); c > 0 {
+			return nil, fmt.Errorf("%d cell(s) do not fit into the rows of a %dx%d puzzle", c, size, size)
+		}
 		for _, ch := range chars {
 			t := valueOf(size, ch)
 			if t == chNone {
@@ -371,19 +374,19 @@ const defaultPuzzle = "E......A...6.F8..65...E.18.F.0.A3.7B..65.D...2..8....." +
 var compact bool // -compact: print only the solution in compact form
 
 // run solves the puzzles of a text that begins at the given line of its
-// file.
-func run(name, text string, line, bench int, checkUnique bool) outcome {
+// file. above is the layout of the puzzle before it, see part.
+func run(name, text string, above *variant, line, bench int, checkUnique bool) outcome {
 	// several puzzles, each with a "# variant:" header of its own?
 	parts := splitLayouts(text)
 	if len(parts) > 1 {
 		result := solved
 		for i, part := range parts {
-			result = max(result, run(fmt.Sprintf("%s #%d", name, i+1), part, line, bench, checkUnique))
-			line += strings.Count(part, "\n")
+			result = max(result, run(fmt.Sprintf("%s #%d", name, i+1), part.text, part.above, line, bench, checkUnique))
+			line += strings.Count(part.text, "\n")
 		}
 		return result
 	}
-	text = parts[0] // the titles above the header are gone
+	text = parts[0].text // the titles above the header are gone
 
 	// alphanumski or alphasudoku? Their alphabets do not fit a uint16, so
 	// they have a core of their own; the cell count cannot detect them
@@ -396,7 +399,7 @@ func run(name, text string, line, bench int, checkUnique bool) outcome {
 	// detected by its total cell count; the cells sit on a character
 	// raster, so it needs the geometry-driven core)
 	if v := variantForText(text); v != nil {
-		return runVariant(name, v, text, bench, checkUnique)
+		return runVariant(name, v, text, above, bench, checkUnique)
 	}
 
 	// several puzzles? A damaged one stays in the list, so that parse
@@ -404,7 +407,9 @@ func run(name, text string, line, bench int, checkUnique bool) outcome {
 	// whole: a puzzle may be written in several blocks.
 	found := findPuzzles(text, line)
 	complete, lines := 0, 0
+	unsure := false // see headerForgotten
 	for _, p := range found {
+		unsure = unsure || above != nil && above.ncells == countAllTokens(p.text)
 		if p.complete {
 			complete++
 		}
@@ -412,9 +417,8 @@ func run(name, text string, line, bench int, checkUnique bool) outcome {
 			lines++
 		}
 	}
-	switch bare := withoutTitles(text, 0); {
-	case complete > 0 && len(found) > 1:
-		if lines == len(found) {
+	if complete > 0 && len(found) > 1 {
+		if lines == len(found) && !unsure {
 			// a line has no room for the header that names its grey cells
 			cells, _, code, err := greyHeader(text, maxSize, maxSize, func(r, c int) int { return 0 })
 			if err != nil || len(cells) > 0 || code != "" {
@@ -425,13 +429,21 @@ func run(name, text string, line, bench int, checkUnique bool) outcome {
 		}
 		result := solved
 		for i, p := range found {
-			result = max(result, run(fmt.Sprintf("%s #%d", name, i+1), p.text, p.line, bench, checkUnique))
+			result = max(result, run(fmt.Sprintf("%s #%d", name, i+1), p.text, above, p.line, bench, checkUnique))
 		}
 		return result
-	case isPuzzle(text):
-	case complete == 1:
-		text = found[0].text
-	case len(found) > 0 && countAllTokens(bare) > 0:
+	}
+	whole := puzzleIn(text)
+	if complete == 1 {
+		whole = found[0].text
+	}
+	if whole != "" {
+		text = whole
+		// a layout, now that the lines beside it are gone?
+		if v := variantForText(text); v != nil {
+			return runVariant(name, v, text, above, bench, checkUnique)
+		}
+	} else if bare := withoutTitles(text, 0); len(found) > 0 && countAllTokens(bare) > 0 || isPuzzle(text) {
 		text = bare
 	}
 
@@ -439,6 +451,13 @@ func run(name, text string, line, bench int, checkUnique bool) outcome {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
 		return failed
+	}
+	if above != nil && above.ncells == ncells {
+		check := *b
+		startClock()
+		if headerForgotten(name, "hexadoku", countSolutions(&check, 2, nil), above) {
+			return failed
+		}
 	}
 	greyAt, ranges, code, err := greyHeader(text, size, size, func(r, c int) int { return r*size + c })
 	if err != nil {
@@ -485,6 +504,19 @@ func run(name, text string, line, bench int, checkUnique bool) outcome {
 		work := *b
 		solve(&work)
 	})
+}
+
+// headerForgotten reports a puzzle without a header below one with the layout
+// above, which has as many cells and more rules. If it has just one solution
+// by the plain rules, that is the right one in any case. If it has several
+// (nsol), it may well be another puzzle of that layout.
+func headerForgotten(name, plain string, nsol int, above *variant) bool {
+	if nsol < 2 && !timeUp {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "%s: no unique solution as a plain %s; if it is another %s like the one above, "+
+		"it needs a \"# variant:\" header of its own\n", name, plain, above.name)
+	return true
 }
 
 // decodeUTF16 converts a text in UTF-16, if it begins with the byte order
@@ -652,7 +684,7 @@ func main() {
 	reportIgnored(false, *bench)
 	result := solved
 	if flag.NArg() == 0 {
-		result = run("built-in", defaultPuzzle, 1, *bench, *unique)
+		result = run("built-in", defaultPuzzle, nil, 1, *bench, *unique)
 	}
 	for _, f := range flag.Args() {
 		text, err := readPuzzleFile(f)
@@ -661,7 +693,7 @@ func main() {
 			result = failed
 			continue
 		}
-		result = max(result, run(f, text, 1, *bench, *unique))
+		result = max(result, run(f, text, nil, 1, *bench, *unique))
 	}
 	exit(result.exitCode())
 }

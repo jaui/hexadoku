@@ -3,9 +3,13 @@
 // There is one rule. Puzzles are separated by blank lines or stand one per
 // line, and a "# variant:" header begins a new one. A title - a line with
 // words in it, or a date - is no part of a puzzle and is skipped, wherever
-// it stands. Everything else that looks like a grid is a puzzle: complete if
+// it stands, and so is a short line above or below a grid, like "1)" or
+// "=====". Everything else that looks like a grid is a puzzle: complete if
 // its number of cells is right, damaged if not. A damaged one is reported
 // like any other that cannot be solved, and the rest is solved all the same.
+//
+// The cells of a title or a short line never stand in for missing ones: that
+// would shift the cells between them and give the solution of another puzzle.
 package main
 
 import (
@@ -61,6 +65,79 @@ func countWritten(text string) int {
 	return n
 }
 
+// minRow is the number of cells in the shortest row there is. A line with
+// fewer above or below a grid is no part of it.
+const minRow = 9
+
+// strayCells looks for cells that are none of a plain n x n puzzle, although
+// their number is right: a number above, below or beside a damaged one. It
+// returns how many there are in the first such place, 0 if there is none.
+//
+// How the cells are spread over the lines does not matter, but if most lines
+// are rows of the grid, each of them has to begin a new row.
+func strayCells(text string, n int) int {
+	var lines []string // those with cells
+	rows := 0
+	for _, l := range strings.Split(stripComments(text), "\n") {
+		if c := countTokens(l); c > 0 {
+			lines = append(lines, l)
+			if c == n {
+				rows++
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return 0
+	}
+	first, last := lines[0], lines[len(lines)-1]
+	if len(lines) == 1 {
+		return strayInLine(first)
+	}
+	inRows := 2*rows > len(lines)
+	if isNumbering(first) && countTokens(first) < countTokens(lines[1]) {
+		return countTokens(first)
+	}
+	sum, odd := 0, 0
+	for _, l := range lines {
+		c := countTokens(l)
+		if inRows && c == n && sum%n != 0 {
+			return odd
+		}
+		if c != n {
+			odd = c
+		}
+		sum += c
+	}
+	// long lines may have left a last cell that looks like a number
+	if isNumbering(last) && (inRows || !isNumber(strings.TrimSpace(last))) {
+		return countTokens(last)
+	}
+	return 0
+}
+
+// strayInLine does the same for a puzzle on one line: if it is written
+// without a blank, a number before or behind it is no part of it.
+func strayInLine(line string) int {
+	stray, long := 0, 0
+	for _, f := range strings.Fields(line) {
+		if isNumbering(f) && stray == 0 {
+			stray = countTokens(f)
+		}
+		long = max(long, countTokens(f))
+	}
+	if 2*long <= countTokens(line) {
+		return 0
+	}
+	return stray
+}
+
+// isNumbering reports whether a short text is something like "1", "12" or
+// "(3)" rather than a piece of a row.
+func isNumbering(s string) bool {
+	c := countTokens(s)
+	return c > 0 && c < minRow && (isNumber(strings.TrimSpace(s)) || c < countWritten(s))
+}
+
 // isPuzzle reports whether a text holds a complete plain puzzle (81 or 256
 // cells) in either format.
 func isPuzzle(text string) bool {
@@ -73,6 +150,9 @@ func isPuzzle(text string) bool {
 		}
 	} else {
 		n = countAllTokens(text)
+		if n == 81 && strayCells(text, 9) > 0 || n == maxCells && strayCells(text, maxSize) > 0 {
+			return false
+		}
 	}
 	return n == 81 || n == maxCells
 }
@@ -83,13 +163,43 @@ func isComplete(text string) bool {
 	return isPuzzle(text) || !isLetterFormat(text) && layoutFor(countAllTokens(text)) != nil
 }
 
+// puzzleIn returns the lines of a text that make a complete puzzle, together
+// with its comments, or "" if there are none.
+func puzzleIn(text string) string {
+	bare := withoutTitles(text, 0)
+	if isComplete(bare) {
+		return bare
+	}
+	// A row may look like a title: like a date, or with a label before it.
+	// Then it has as many cells as the others.
+	for _, t := range []string{withoutLines(text, isLabel), text} {
+		if isComplete(t) && sameWidth(t) {
+			return t
+		}
+	}
+	if t := withoutEnds(bare, minRow, 0); !isLetterFormat(text) && isComplete(t) {
+		return t
+	}
+	return ""
+}
+
+// sameWidth reports whether all lines with cells have the same number.
+func sameWidth(text string) bool {
+	width := 0
+	for _, l := range strings.Split(stripComments(text), "\n") {
+		c := countTokens(l)
+		if c > 0 && width > 0 && c != width {
+			return false
+		}
+		width = max(width, c)
+	}
+	return true
+}
+
 // isDamaged reports whether a text without a complete puzzle was meant to
 // hold one. Either most of its characters are cells, or it has the shape of
 // a puzzle, with some other character for the empty cells.
 func isDamaged(text string) bool {
-	if isComplete(text) {
-		return false
-	}
 	if isLetterFormat(text) {
 		return true
 	}
@@ -123,10 +233,10 @@ func hasValue(text string) bool {
 }
 
 // isTitle reports whether a line is text and no row of a grid.
-func isTitle(line string) bool {
-	if isDate(line) {
-		return true
-	}
+func isTitle(line string) bool { return isDate(line) || isLabel(line) }
+
+// isLabel reports whether a line has words in it and is no row of a grid.
+func isLabel(line string) bool {
 	// a label may stand before a puzzle written on one line
 	cells := countTokens(line)
 	return hasWord(line) && (cells <= 40 || 2*cells <= countWritten(line))
@@ -164,13 +274,23 @@ func isDate(line string) bool {
 		if len(day) > 2 {
 			day, year = year, day
 		}
-		// "1.23.4567" is a row of a sudoku
-		if isNumber(day) && isNumber(parts[1]) && (isNumber(year) ||
+		// "1.23.4567" and "3.45.1967" are rows of a sudoku
+		if isDayAndMonth(day, parts[1]) && (isNumber(year) ||
 			len(year) == 4 && (year[:2] == "19" || year[:2] == "20") && isNumber(year[2:])) {
 			return true
 		}
 	}
 	return false
+}
+
+// isDayAndMonth reports whether two numbers can be a day and a month, in
+// either order.
+func isDayAndMonth(a, b string) bool {
+	if !isNumber(a) || !isNumber(b) {
+		return false
+	}
+	lo, hi := min(atoi(a), atoi(b)), max(atoi(a), atoi(b))
+	return lo >= 1 && lo <= 12 && hi <= 31
 }
 
 // isNumber reports whether a text is a number of one or two digits.
@@ -180,31 +300,77 @@ func isNumber(s string) bool {
 
 // withoutTitles removes the titles from a text, but no row of a wide layout.
 func withoutTitles(text string, width int) string {
+	return withoutLines(text, func(l string) bool { return !isRow(l, width) && isTitle(l) })
+}
+
+// withoutLines removes the lines that drop reports, but no comments.
+func withoutLines(text string, drop func(string) bool) string {
 	return strings.Join(slices.DeleteFunc(strings.Split(text, "\n"), func(l string) bool {
-		return !isComment(l) && !isRow(l, width) && isTitle(l)
+		return !isComment(l) && drop(l)
 	}), "\n")
 }
 
-// rowsOf returns the text a layout of the given height is read from:
-// without the titles, if it has more lines than that.
-func rowsOf(text string, height, width int) string {
+// withoutEnds removes the lines above and below a grid that are too short
+// for a row of it: those with fewer than least cells, or those that are no
+// row of a wide layout.
+func withoutEnds(text string, least, width int) string {
+	lines := strings.Split(text, "\n")
+	first, last := len(lines), -1 // rows
+	for i, l := range lines {
+		if !isComment(l) && (width > 0 && isRow(l, width) || width == 0 && countTokens(l) >= least) {
+			first, last = min(first, i), i
+		}
+	}
+	for i, l := range lines {
+		if !isComment(l) && (i < first || i > last) {
+			lines[i] = ""
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// rowsOf returns the text a layout of the given height is read from, whose
+// rows have at least so many cells: if it has more lines than that, without
+// the titles, and if that is not enough, without the short lines above and
+// below the grid.
+func rowsOf(text string, height, least, width int) string {
+	if countLines(text) <= height {
+		return text
+	}
+	bare := withoutTitles(text, width)
+	if countLines(bare) > height {
+		if t := withoutEnds(bare, least, width); countLines(t) == height {
+			return t
+		}
+	}
+	return bare
+}
+
+// countLines counts the lines of a text apart from blank ones and comments.
+func countLines(text string) int {
 	n := 0
 	for _, l := range strings.Split(stripComments(text), "\n") {
 		if strings.TrimSpace(l) != "" {
 			n++
 		}
 	}
-	if n > height {
-		return withoutTitles(text, width)
-	}
-	return text
+	return n
+}
+
+// part is a piece of a file with a header of its own or without any.
+type part struct {
+	text string
+	// above is the layout of the puzzle before this one, if there is no
+	// header here and the number of cells does not tell whether one was
+	// forgotten: the layout has the cells of another and more rules.
+	above *variant
 }
 
 // splitLayouts splits a text into one part per "# variant:" header, as
 // -gen writes several puzzles of a layout into one file. A part begins
 // with the comments that hold its header. Above the first one there may be
 // puzzles without a header; if there are only titles, they are blanked.
-func splitLayouts(text string) []string {
+func splitLayouts(text string) []part {
 	var parts []string
 	start := 0         // of the current part
 	hasGrid := false   // the current part has lines other than comments
@@ -236,9 +402,9 @@ func splitLayouts(text string) []string {
 	}
 	parts = append(parts, text[start:])
 	parts[0] = titles + parts[0]
-	var all []string
-	for _, part := range parts {
-		all = append(all, splitBelow(part)...)
+	var all []part
+	for _, p := range parts {
+		all = append(all, splitBelow(p)...)
 	}
 	return all
 }
@@ -246,19 +412,23 @@ func splitLayouts(text string) []string {
 // splitBelow parts a layout with a header from puzzles without one that
 // follow it: the header belongs to the first puzzle below it. A layout may
 // have blank lines in it, so its height tells where it ends.
-func splitBelow(part string) []string {
+func splitBelow(text string) []part {
 	height, width := 0, 0
-	if !strings.Contains(part, "#") || len(findPuzzles(part, 1)) < 2 {
-		return []string{part}
-	} else if wv := wideVariantForText(part); wv != nil {
+	var above *variant
+	if !strings.Contains(text, "#") || len(findPuzzles(text, 1)) < 2 {
+		return []part{{text: text}}
+	} else if wv := wideVariantForText(text); wv != nil {
 		height, width = wv.n, wv.n
-	} else if v := variantForText(part); v != nil && v.builderr == nil {
+	} else if v := variantForText(text); v != nil && v.builderr == nil {
 		height = v.height
+		if len(v.blocks) > 0 || v.allow[0] != v.all {
+			above = v
+		}
 	} else {
-		return []string{part}
+		return []part{{text: text}}
 	}
 	rows, pos := 0, 0
-	for l := range strings.Lines(part) {
+	for l := range strings.Lines(text) {
 		if strings.TrimSpace(l) == "" {
 			if rows >= height {
 				break
@@ -268,10 +438,10 @@ func splitBelow(part string) []string {
 		}
 		pos += len(l)
 	}
-	if rows != height || len(findPuzzles(part[pos:], 1)) == 0 {
-		return []string{part}
+	if rows != height || len(findPuzzles(text[pos:], 1)) == 0 {
+		return []part{{text: text}}
 	}
-	return []string{part[:pos], part[pos:]}
+	return []part{{text: text[:pos]}, {text[pos:], above}}
 }
 
 // isRow reports whether a line is a row of a wide layout, whose alphabet
@@ -329,7 +499,6 @@ func findPuzzles(text string, line int) []filePuzzle {
 			}
 		}
 		whole := strings.Join(block, "\n")
-		bare := withoutTitles(whole, 0)
 		switch {
 		case oneLine || rows == 1:
 			for j, l := range block {
@@ -339,11 +508,10 @@ func findPuzzles(text string, line int) []filePuzzle {
 					add(filePuzzle{l, line + i - len(block) + j, true, complete})
 				}
 			}
-		case isComplete(whole):
-			add(filePuzzle{text: whole, complete: true})
-		case isComplete(bare):
-			add(filePuzzle{text: bare, complete: true})
+		case puzzleIn(whole) != "":
+			add(filePuzzle{text: puzzleIn(whole), complete: true})
 		case isDamaged(whole):
+			bare := withoutTitles(whole, 0)
 			if countAllTokens(bare) == 0 {
 				bare = whole
 			}
@@ -359,18 +527,16 @@ func findPuzzles(text string, line int) []filePuzzle {
 	return found
 }
 
-// severalPuzzles reports whether a text holds two or more complete puzzles
-// and nothing else but titles. Their cells can add up to the count of a
-// layout - three hexadokus make the 768 of the hexamurai plus, six the 1536
-// of the hexadocube, as do two of the former - so for them the count of the
-// whole text must not decide.
-func severalPuzzles(text string) bool {
-	complete, cells := 0, 0
-	for _, p := range findPuzzles(text, 1) {
-		if p.complete {
-			complete++
-			cells += countAllTokens(p.text)
-		}
+// severalPuzzles reports whether a text with as many cells as the layout v
+// holds complete puzzles beside others instead. Three hexadokus make the 768
+// cells of the hexamurai plus, two of those the 1536 of the hexadocube, and
+// four sudokus with a damaged one may make the 369 of a samurai. None of them
+// is written on the raster of the layout.
+func severalPuzzles(text string, v *variant) bool {
+	found := findPuzzles(text, 1)
+	if len(found) < 2 || !slices.ContainsFunc(found, func(p filePuzzle) bool { return p.complete }) {
+		return false
 	}
-	return complete > 1 && (cells == countAllTokens(text) || cells == countAllTokens(withoutTitles(text, 0)))
+	_, err := v.parse(text)
+	return err != nil
 }

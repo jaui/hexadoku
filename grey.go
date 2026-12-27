@@ -36,7 +36,7 @@ var greyRangeRe = regexp.MustCompile(`^(?:r(\d+)c(\d+)-c(\d+)|c(\d+)r(\d+)-r(\d+
 // range in canonical spelling for the report.
 func parseGreyRange(rest string, width, height int) ([][2]int, string, error) {
 	rest = strings.TrimSpace(rest)
-	m := greyRangeRe.FindStringSubmatch(rest)
+	m := greyRangeRe.FindStringSubmatch(strings.ToLower(rest))
 	if m == nil {
 		return nil, "", fmt.Errorf("cannot read the grey range %q", rest)
 	}

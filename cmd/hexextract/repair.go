@@ -91,15 +91,41 @@ func buildPuzzle(mask, sol [16][16]byte) [16][16]byte {
 // or not unique can take arbitrarily long.
 var solverTimeout = 20 * time.Second
 
-// puzzleIsUnique reports whether the solver finds exactly one solution.
-func puzzleIsUnique(g [16][16]byte, solverPath, tmpDir string) (bool, error) {
+// verdict is what is known about the solutions of a puzzle.
+type verdict int
+
+const (
+	unknown   verdict = iota // there is no solver, or it ran out of time
+	broken                   // the clues contradict each other
+	ambiguous                // more than one solution
+	unique
+)
+
+// judge lets the solver decide what a puzzle is worth.
+func judge(g [16][16]byte, solverPath, tmpDir string) (verdict, error) {
+	if countBad(conflicts(g, false)) > 0 {
+		return broken, nil
+	}
+	if solverPath == "" {
+		return unknown, nil
+	}
 	f := filepath.Join(tmpDir, "pairing.txt")
 	if err := os.WriteFile(f, []byte(gridString(g)), 0o644); err != nil {
-		return false, err
+		return unknown, err
 	}
 	defer os.Remove(f)
 	out, err := solver.Run(solverPath, solverTimeout, "-unique", f)
-	return strings.Contains(out, "solution is unique"), err
+	switch {
+	case errors.Is(err, solver.ErrTimeout):
+		return unknown, nil
+	case err != nil:
+		return unknown, err
+	case strings.Contains(out, "solution is unique"):
+		return unique, nil
+	case strings.Contains(out, "solved in"):
+		return ambiguous, nil
+	}
+	return broken, nil
 }
 
 func gridString(g [16][16]byte) string {

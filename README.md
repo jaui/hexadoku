@@ -446,11 +446,17 @@ Puzzle file format (auto-detected):
   per face
 - several puzzles may share a file, separated by blank lines, the
   multi-grid layouts included; a header belongs to the puzzle below it
-- titles — lines with words in them or a date alone — are skipped. What
-  looks like a puzzle but has the wrong number of cells, be it that some
-  are missing or that the empty ones are written as `x` or `?`, is reported
-  with its number or line. Such a puzzle, or one that cannot be solved,
-  makes the exit code 1, and the others are still solved
+  only. A puzzle without one below a `penta-hexadoku` or `digest` has the
+  cell count of a plain layout and is solved as such only if that gives a
+  unique solution; otherwise it is an error, for its header may just be
+  missing
+- titles — lines with words in them or a date alone — are skipped, and so
+  are lines with fewer than nine cells above and below a grid, like `1)`.
+  Their cells never fill up a grid that misses some. What looks like a
+  puzzle but has the wrong number of cells, be it that some are missing or
+  that the empty ones are written as `x` or `?`, is reported with its
+  number or line. Such a puzzle, or one that cannot be solved, makes the
+  exit code 1, and the others are still solved
 - a `# variant: <name>` header line overrides the cell count, which is
   what tells an `euc-penta-hexadoku` from the `hexamurai` it shares its
   geometry with (`hexamurai`, `hexamurai-plus`, `samurai`,
@@ -465,8 +471,8 @@ Puzzle file format (auto-detected):
   be named in the header — their alphabets are wider than the cell
   counter understands
 - `# grey: r<row>c<a>-c<b>` names the answer cells (repeatable) and the
-  optional `# code:`, in upper or lower case, the claim the solver
-  verifies against them. Both work for every layout, but not in a
+  optional `# code:` the claim the solver verifies against them, both in
+  upper or lower case. They work for every layout, but not in a
   collection with one puzzle per line
 - UTF-8, with or without a byte order mark, or UTF-16 with one, as `>` in
   Windows PowerShell 5.1 writes it; a byte that is not UTF-8 counts as `?`
@@ -548,11 +554,21 @@ A new run replaces the results of an earlier one for the same issue, but
 only those `hexextract` wrote itself and only once the new ones exist. An
 issue that fails is reported and makes the exit code 1. `-chain` starts
 the solver once before it touches any puzzle; if that fails, nothing is
-changed. In any doubt it keeps a puzzle that exists and says why: when an
-input file is damaged, when nothing confirms the pairing, or when clues
-would get lost. It removes no puzzle and never overwrites a file edited by
-hand, that is one with a comment of its own or with another number of cells
-than its header states.
+changed. It removes no puzzle and never overwrites a file edited by hand,
+that is one with a comment of its own or with another number of cells than
+its header states. Files are replaced as a whole, so an interrupted run
+leaves the old one.
+
+In any doubt `-chain` keeps a puzzle that exists and says why. A new one
+replaces it only if the solver finds it no worse - not without a solution
+or with several where the old one has just one - and if it has every clue
+of the old one. A clue may only go if the mask was edited by hand, and only
+change if a printed solution says so that the OCR of the page confirms and
+that agrees with most of the old digits. A puzzle without any solution,
+though, gives way to every one that has just one. So with `-solver ""` or
+after a timeout a puzzle with a solution keeps its grid. To have the new one
+all the same, delete the `<issue>.txt` that was kept and run `-chain` again;
+the version history has the old one.
 
 Phase B pairs each mask with the solution that belongs to it. Elektor
 prints a puzzle's solution about two issues later, but the lag varies,

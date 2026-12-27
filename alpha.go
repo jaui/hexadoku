@@ -511,7 +511,7 @@ func (v *wideVariant) parse(text string) (*wboard, error) {
 	if v.builderr != nil {
 		return nil, v.builderr
 	}
-	text = rowsOf(text, v.n, v.n)
+	text = rowsOf(text, v.n, v.n, v.n)
 	g := v.newBoard()
 	row := 0
 	for _, line := range strings.Split(stripComments(text), "\n") {

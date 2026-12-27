@@ -1265,6 +1265,23 @@ var (
 	ownNote = regexp.MustCompile(`^# (?:read by tesseract OCR from the scan|\d+ OCR-damaged cells repaired)`)
 )
 
+// writeFile replaces a file as a whole: whatever interrupts the writing,
+// the old one is still there.
+func writeFile(path, text string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	if err = errors.Join(err, f.Chmod(0o644), f.Close()); err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
+}
+
 // writeResults writes the files of an issue. Files of an earlier run that
 // has read another page would be mixed with them by -chain and are
 // removed once the new ones are written. A file with comments of its own is somebody's work: it is
@@ -1284,7 +1301,7 @@ func writeResults(outDir, key string, page int, results map[string]string) error
 		case exists && !own:
 			fmt.Printf("  %s: %s was edited by hand, left untouched\n", key, filepath.Base(path))
 		case isNew:
-			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			if err := writeFile(path, text); err != nil {
 				return err
 			}
 		case exists && oldPage == 0:
@@ -1405,9 +1422,9 @@ func parseGrid(text string) ([16][16]byte, error) {
 // not work nothing is touched.
 //
 // A puzzle file that exists is only replaced by a reading that is surely no
-// worse. In any doubt - an input is damaged, the solver ran out of time,
-// nothing confirms the pairing, clues would get lost - it stays as it is
-// and the reason is printed. It is never removed.
+// worse, see worse. In any doubt it stays as it is and the reason is
+// printed. It is never removed. Who wants the new reading all the same
+// deletes the file.
 func chain(outDir, solverPath string) error {
 	if solverPath != "" {
 		if err := solver.Check(solverPath); err != nil {
@@ -1505,7 +1522,7 @@ func chain(outDir, solverPath string) error {
 				page = fmt.Sprintf(" (PDF page %d)", pageNo)
 			}
 			head := fmt.Sprintf("# solution printed in Elektor %s%s\n# %d OCR-damaged cells repaired via the hexadoku constraints\n", k, page, n)
-			if err := os.WriteFile(p, []byte(head+gridString(fixed)), 0o644); err != nil {
+			if err := writeFile(p, head+gridString(fixed)); err != nil {
 				return err
 			}
 			repaired++
@@ -1602,7 +1619,7 @@ func chain(outDir, solverPath string) error {
 				bestKey, bestScore = sk, sc
 			}
 		}
-		if bestScore >= 0.85 {
+		if bestScore >= sameDigits {
 			assigned[mk] = bestKey
 			lags = append(lags, pos[bestKey]-pos[mk])
 		}
@@ -1696,15 +1713,14 @@ func chain(outDir, solverPath string) error {
 						continue // only the usual lag is worth a guess
 					}
 				} else {
-					unique, err := puzzleIsUnique(buildPuzzle(mask, sols[c]), solverPath, tmpDir)
-					if errors.Is(err, solver.ErrTimeout) {
-						unsure = c
-						continue
-					}
+					v, err := judge(buildPuzzle(mask, sols[c]), solverPath, tmpDir)
 					if err != nil {
 						return err
 					}
-					if !unique {
+					if v == unknown {
+						unsure = c
+					}
+					if v != unique {
 						continue
 					}
 				}
@@ -1814,16 +1830,34 @@ func chain(outDir, solverPath string) error {
 			note += fmt.Sprintf("; %d of the %d printed clues missing", want-clues, want)
 		}
 		head := fmt.Sprintf("# Elektor Hexadoku %s (%d clues)\n# %s\n", mk, clues, note)
+		before := ""
 		if exists {
-			if why := worse(string(old), head+sb.String(), mask, solKey, weak); why != "" {
+			if was, err := parseGrid(string(old)); err == nil {
+				if n := 256 - strings.Count(gridString(was), "."); n > clues {
+					before = fmt.Sprintf(", %d before", n)
+				}
+			}
+			maskText, err := os.ReadFile(issueFile(outDir, mk, "_mask.txt"))
+			if err != nil {
+				return err
+			}
+			ownMask, _ := ownResult(string(maskText))
+			why, err := worse(string(old), head+sb.String(), solKey, weak, mask, !ownMask, func(g [16][16]byte) (verdict, error) {
+				return judge(g, solverPath, tmpDir)
+			})
+			if err != nil {
+				return err
+			}
+			if why != "" {
 				keep("%s", why)
+				fmt.Printf("     to have it built all the same, delete %s and run -chain again\n", filepath.Base(pf))
 				continue
 			}
 		}
-		if err := os.WriteFile(pf, []byte(head+sb.String()), 0o644); err != nil {
+		if err := writeFile(pf, head+sb.String()); err != nil {
 			return err
 		}
-		fmt.Printf("ok   %s: %d clues (%s)\n", mk, clues, note)
+		fmt.Printf("ok   %s: %d clues%s (%s)\n", mk, clues, before, note)
 		built++
 	}
 	fmt.Printf("chain: %d puzzles built, %d skipped", built, skipped)
@@ -1838,44 +1872,130 @@ var chainHead = regexp.MustCompile(`^# Elektor Hexadoku \S+ \(\d+ clues\)\n# dig
 
 // chainBuilt reports whether a puzzle file is the work of chain alone: it
 // has the two header lines written below, as many clues as they say and no
-// other comment, which somebody would have added by hand.
+// other comment, which somebody would have added by hand. Nor would chain
+// write a whole grid in another form, with blanks between the cells, say.
 func chainBuilt(text string) bool {
-	return chainHead.MatchString(strings.ReplaceAll(text, "\r", "")) && countFits(text)
+	if !chainHead.MatchString(strings.ReplaceAll(text, "\r", "")) || !countFits(text) {
+		return false
+	}
+	_, err := parseGrid(text)
+	return err == nil || cellsIn(text) != 256
 }
 
-var fromSolution = regexp.MustCompile(`(?m)^# digits from (\S+)_prevsolution `)
+// cellsIn counts the cells of a puzzle the way the solver does.
+func cellsIn(text string) int {
+	n := 0
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "#") {
+			continue
+		}
+		for _, ch := range l {
+			if strings.ContainsRune("0123456789abcdefABCDEF.*_", ch) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// sameDigits is the share of equal digits from which on two readings are
+// taken to be of the same puzzle.
+const sameDigits = 0.85
+
+var (
+	fromSolution = regexp.MustCompile(`(?m)^# digits from (\S+)_prevsolution `)
+	statedMatch  = regexp.MustCompile(`(?m)^# digits from \S+_prevsolution \(OCR match (\d+)%`)
+)
 
 // worse says what speaks against replacing the puzzle old, which chain has
 // built before, by the one built now; "" if nothing does. solKey is the
 // solution its digits are from, "" if they come from the OCR alone, and
-// weak means that nothing on the page confirms this solution.
-func worse(old, built string, mask [16][16]byte, solKey string, weak bool) string {
+// weak means that nothing on the page confirms this solution. byHand means
+// that somebody has worked on the mask.
+//
+// The rule is the same whatever went wrong before: the new puzzle must not
+// be a worse one for the solver, and every clue of the old one must be in
+// it, unless there is a source that says otherwise. That is a mask edited
+// by hand for a clue that is gone, and a printed solution which the page
+// confirms for one that has changed. Only a puzzle that has no solution
+// may give way to one that has.
+func worse(old, built, solKey string, weak bool, mask [16][16]byte, byHand bool,
+	judge func([16][16]byte) (verdict, error)) (string, error) {
 	was, err := parseGrid(old)
 	if err != nil {
-		return "" // damaged
+		return "", nil // damaged
 	}
 	now, err := parseGrid(built)
 	if err != nil {
-		return err.Error()
+		return err.Error(), nil
 	}
 	if weak {
-		return fmt.Sprintf("nothing confirms that %s_prevsolution is its solution", solKey)
+		return fmt.Sprintf("nothing confirms that %s_prevsolution is its solution", solKey), nil
 	}
 	if m := fromSolution.FindStringSubmatch(old); m != nil && solKey == "" {
-		return fmt.Sprintf("its digits are from %s_prevsolution, now there is only the OCR", m[1])
+		return fmt.Sprintf("its digits are from %s_prevsolution, now there is only the OCR", m[1]), nil
 	}
-	lost := 0
-	for r := range now {
-		for c := range now[r] {
-			if mask[r][c] == '#' && isHex(was[r][c]) && !isHex(now[r][c]) {
+	if now == was {
+		return "", nil
+	}
+
+	before, err := judge(was)
+	if err != nil {
+		return "", err
+	}
+	after, err := judge(now)
+	if err != nil {
+		return "", err
+	}
+	lost, changed, same, added := 0, 0, 0, 0
+	for r := range was {
+		for c, v := range was[r] {
+			switch {
+			case !isHex(v):
+				if isHex(now[r][c]) {
+					added++
+				}
+			case now[r][c] == v:
+				same++
+			case isHex(now[r][c]):
+				changed++
+			case !byHand || mask[r][c] == '#':
 				lost++
 			}
 		}
 	}
-	if lost > 0 {
-		return fmt.Sprintf("it would lose %d of its clues", lost)
+	repaired := before == broken && after != broken
+	switch {
+	case after == broken && before != broken:
+		return "the new one would have no solution", nil
+	case lost > 0 && !(repaired && after == unique):
+		return fmt.Sprintf("it would lose %d of its clues", lost), nil
+	case after == unknown && before != broken:
+		return "no solver has confirmed that the new one is as good", nil
+	case after == ambiguous && before != ambiguous && before != broken:
+		return "the new one would have more than one solution", nil
+	case added > 0 && same+changed+added > maxPuzzleClues:
+		return fmt.Sprintf("the new one would have %d clues, more than any hexadoku", same+changed+added), nil
+	case changed == 0 || repaired:
+		return "", nil
+	case solKey == "":
+		return fmt.Sprintf("only the OCR speaks for changing %d of its clues", changed), nil
 	}
-	return ""
+	// The old digits were read off the page as well, so its solution has
+	// to agree with them - unless they are from a solution that the page
+	// did not confirm.
+	trusted := true
+	if fromSolution.MatchString(old) {
+		m := statedMatch.FindStringSubmatch(old)
+		if trusted = m != nil; trusted {
+			percent, _ := strconv.Atoi(m[1])
+			trusted = percent >= 50
+		}
+	}
+	if trusted && float64(same) < sameDigits*float64(same+changed) {
+		return fmt.Sprintf("%d of its clues contradict %s_prevsolution", changed, solKey), nil
+	}
+	return "", nil
 }
 
 // ---------- main ----------

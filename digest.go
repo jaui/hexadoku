@@ -56,7 +56,7 @@ func digestVariant(text string) *variant {
 		}
 		if rest, ok := headerValue(line, "block"); ok {
 			var row, c0, c1 int
-			if _, err := fmt.Sscanf(strings.TrimSpace(rest), "r%dc%d-c%d", &row, &c0, &c1); err != nil {
+			if _, err := fmt.Sscanf(strings.ToLower(strings.TrimSpace(rest)), "r%dc%d-c%d", &row, &c0, &c1); err != nil {
 				v.builderr = fmt.Errorf("digest: cannot read the block %q", strings.TrimSpace(rest))
 				return v
 			}

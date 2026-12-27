@@ -235,7 +235,7 @@ func (v *variant) parse(text string) (*gboard, error) {
 	if v.builderr != nil {
 		return nil, v.builderr
 	}
-	text = rowsOf(text, v.height, 0)
+	text = rowsOf(text, v.height, v.nvals, 0)
 	g := v.newBoard()
 	if v.tokens {
 		k := 0
@@ -257,6 +257,9 @@ func (v *variant) parse(text string) (*gboard, error) {
 		}
 		if k != v.ncells {
 			return nil, fmt.Errorf("%s: expected %d cells, got %d", v.name, v.ncells, k)
+		}
+		if c := strayCells(text, v.width); c > 0 {
+			return nil, fmt.Errorf("%s: %d cell(s) do not fit into the rows", v.name, c)
 		}
 		return g, nil
 	}

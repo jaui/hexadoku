@@ -75,6 +75,27 @@ func solveFile(t *testing.T, text string, args ...string) cliResult {
 	return call(t, append(args, path)...)
 }
 
+// wantSolved runs the solver on a text with some puzzles and checks how many
+// are solved and what is reported about the others, "" if there are none.
+func wantSolved(t *testing.T, name, text string, solved int, errPart string) {
+	t.Helper()
+	r := solveFile(t, text)
+	code := 0
+	if errPart != "" {
+		code = 1
+	}
+	r.want(t, code, errPart)
+	if n := r.lines("solved in"); n != solved {
+		t.Errorf("%s: %d solved, want %d\n%s%s", name, n, solved, r.out, r.err)
+	}
+}
+
+// bareText is a puzzle file without its comments.
+func bareText(t *testing.T, name string) string {
+	t.Helper()
+	return regexp.MustCompile(`#.*\n`).ReplaceAllString(puzzleText(t, name), "")
+}
+
 func puzzleText(t *testing.T, name string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("puzzles", name))
@@ -374,15 +395,7 @@ func TestFileIsTakenApart(t *testing.T) {
 		"title above a bare layout":     {"Five grids\n\n" + samurai, 1, ""},
 		"grid in three blocks":          {grid[:30] + "\n" + grid[30:60] + "\n" + grid[60:], 1, ""},
 	} {
-		r := solveFile(t, c.text)
-		code := 0
-		if c.err != "" {
-			code = 1
-		}
-		r.want(t, code, c.err)
-		if n := r.lines("solved in"); n != c.solved {
-			t.Errorf("%s: %d solved, want %d\n%s%s", name, n, c.solved, r.out, r.err)
-		}
+		wantSolved(t, name, c.text, c.solved, c.err)
 	}
 	// the output of -compact can be read in again
 	r := solveFile(t, samurai+"\n"+samurai, "-compact")
@@ -393,6 +406,83 @@ func TestFileIsTakenApart(t *testing.T) {
 	plus := regexp.MustCompile(`#.*\n`).ReplaceAllString(puzzleText(t, "elektor/2011-07_08.txt"), "")
 	if v := variantForText(plus + "\n" + plus); v != nil {
 		t.Error("two hexamurai are taken for a", v.name)
+	}
+}
+
+// A header holds for the puzzle below it only. The next one has as many cells
+// as a plain layout, so its solution by those rules may be a wrong one.
+func TestForgottenHeader(t *testing.T) {
+	const penta, digest = "# variant: penta-hexadoku\n", "elektor/2011-03.txt"
+	bare := bareText(t, "penta_generated.txt")
+	hint := func(plain, above string) string {
+		return "p.txt #2: no unique solution as a plain " + plain + "; if it is another " + above +
+			" like the one above, it needs a \"# variant:\" header of its own\n"
+	}
+	wantSolved(t, "two pentas", penta+bare+"\n"+bare, 1, hint("hexamurai (pinwheel)", "EUC penta-hexadoku"))
+	wantSolved(t, "two pentas with headers", penta+bare+"\n"+penta+bare, 2, "")
+	wantSolved(t, "hexamurai below", penta+bare+"\n"+bareText(t, "elektor/2009-07_08.txt"), 2, "")
+	wantSolved(t, "two digests", puzzleText(t, digest)+"\n"+bareText(t, digest), 1, hint("hexadoku", "hexadoku digest"))
+	wantSolved(t, "two digests with headers", puzzleText(t, digest)+"\n"+puzzleText(t, digest), 2, "")
+	wantSolved(t, "hexadoku below", puzzleText(t, digest)+"\n"+bareText(t, "elektor/2012-05.txt"), 2, "")
+}
+
+// The cells of a title do not stand in for missing ones of the grid.
+func TestCellsBesideTheGrid(t *testing.T) {
+	line := top95(t)[0]
+	grid := asGrid(t, line)
+	noFirst, noLast := grid[1:], strings.TrimSpace(grid)[:len(strings.TrimSpace(grid))-1]+"\n"
+	digest := strings.TrimSpace(puzzleText(t, "elektor/2011-03.txt"))
+	const got80 = "expected 256 (hexadoku) or 81 (sudoku) cells, got 80"
+	const stray = "1 cell(s) do not fit into the rows"
+	wantSolved(t, "title above", "Nr 1\n"+noFirst, 0, got80)
+	wantSolved(t, "title below", noLast+"\nNr 1\n", 0, got80)
+	wantSolved(t, "number above", "1)\n"+noLast, 0, stray+" of a 9x9 puzzle")
+	wantSolved(t, "title before a line", "Nr 1 "+line[:80], 0, stray+" of a 9x9 puzzle")
+	wantSolved(t, "number below a digest", digest[:len(digest)-1]+"\n1)\n", 0, "hexadoku digest: "+stray)
+	// nothing is missing here
+	wantSolved(t, "good one with a title", "Nr 1\n"+grid, 1, "")
+	wantSolved(t, "good line with a title", "Top: "+line, 1, "")
+}
+
+// Four sudokus and 45 cells of a fifth make the 369 cells of a samurai, four
+// hexadokus and 12 rows the 1216 of a hexa-samurai.
+func TestDamagedPuzzleMakesNoLayout(t *testing.T) {
+	const got = "p.txt #5: expected 256 (hexadoku) or 81 (sudoku) cells, got "
+	grid, big := asGrid(t, top95(t)[0]), asGrid(t, defaultPuzzle)
+	wantSolved(t, "sudokus", strings.Repeat(grid+"\n", 4)+grid[:50], 4, got+"45")
+	wantSolved(t, "sudokus with titles", strings.Repeat("A sudoku\n"+grid+"\n", 4)+"A sudoku\n"+grid[:50], 4, got+"45")
+	wantSolved(t, "hexadokus", strings.Repeat("A hexadoku\n"+big+"\n", 4)+big[:12*17], 4, got+"192")
+}
+
+func TestUpperCaseRanges(t *testing.T) {
+	r := solveFile(t, "# GREY: R1C9-C11\n# grey: C2R3-R5\n"+puzzleText(t, "medium.txt"))
+	r.want(t, 0, "")
+	if r.lines("grey cells r1c9-c11 c2r3-r5 give 092F82") != 1 {
+		t.Error(r.out)
+	}
+	digest := regexp.MustCompile(`#.*`).ReplaceAllStringFunc(puzzleText(t, "elektor/2011-03.txt"), strings.ToUpper)
+	wantSolved(t, "digest", digest, 1, "")
+	wantSolved(t, "wrong range", "# GREY: R1C1-X3\n"+defaultPuzzle, 0, `cannot read the grey range "R1C1-X3"`)
+}
+
+func TestRowLikeADate(t *testing.T) {
+	empty := func(n int) string { return strings.Repeat(".........\n", n) }
+	wantSolved(t, "no month 45", "Title\n1........\n.2.......\n3.45.1967\n"+empty(6), 1, "")
+	wantSolved(t, "a date by its look", "Title\n23.4.1967\n"+empty(8), 1, "")
+	wantSolved(t, "month first", "12.31.2026\n"+asGrid(t, top95(t)[0]), 1, "")
+}
+
+// Short lines above and below a grid, with or without a header.
+func TestLinesBesideTheGrid(t *testing.T) {
+	const header = "# variant: samurai\n"
+	samurai := bareText(t, "samurai_generated.txt")
+	samurai = samurai[strings.LastIndex(strings.TrimSpace(samurai), "\n\n")+1:]
+	samurai = strings.TrimLeft(samurai, "\n")
+	for _, l := range []string{"1)", "Feb 5", "7-8/2009", "======", "====================="} {
+		wantSolved(t, l+" above a grid", l+"\n"+asGrid(t, top95(t)[0]), 1, "")
+		wantSolved(t, l+" above a samurai", l+"\n\n"+samurai, 1, "")
+		wantSolved(t, l+" below the header", header+l+"\n"+samurai, 1, "")
+		wantSolved(t, l+" between two", header+samurai+"\n"+l+"\n\n"+header+samurai, 2, "")
 	}
 }
 

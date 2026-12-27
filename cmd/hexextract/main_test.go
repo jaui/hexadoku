@@ -35,6 +35,20 @@ func TestMain(m *testing.M) {
 		fmt.Print(strings.Repeat("0123456789ABCDEF\n", 16))
 	case mode == "unique":
 		fmt.Println("solution is unique")
+	case mode == "count": // by the number of clues
+		data, err := os.ReadFile(args[len(args)-1])
+		if err != nil {
+			os.Exit(1)
+		}
+		switch clues := 256 - strings.Count(string(data), "."); {
+		case strings.HasPrefix(string(data), "C"):
+			fmt.Println("no solution")
+			os.Exit(1)
+		case clues < 112:
+			fmt.Println("solved in 1ms\nwarning: solution is not unique")
+		default:
+			fmt.Println("solved in 1ms\nsolution is unique")
+		}
 	}
 	os.Exit(0)
 }
@@ -327,6 +341,115 @@ func TestChainRejectsWrongSolution(t *testing.T) {
 		if got, exists := readFiles(t, dir)["2012-05.txt"]; exists != (c.want != "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %s\n%s", name, out, got)
 		}
+	}
+}
+
+// chain never replaces a puzzle by a worse one, whatever is the reason, and
+// it says how to have that all the same.
+func TestChainKeepsBetterPuzzle(t *testing.T) {
+	const ocrNote = "# digits from tesseract OCR only (no matching printed solution found)\n"
+	head := func(n int) string { return fmt.Sprintf("# Elektor Hexadoku 2012-05 (%d clues)\n", n) }
+	fromSol := builtPuzzle + clues(solution())
+	fromOCR := head(112) + ocrNote + clues(solution())
+	mask := fmt.Sprintf(maskHead, "2012-05", 75) + maskGrid
+	ocr := fmt.Sprintf(ocrHead, "2012-05", 75) + solution()
+	sol := fmt.Sprintf(solHead, "2012-06", 76) + solution()
+	other := fmt.Sprintf(solHead, "2012-06", 76) + otherSolution()
+	// maskWith returns a mask that was detected with other cells
+	maskWith := func(old, new string, n, clues int) string {
+		return strings.Replace(strings.Replace(mask, old, new, n), "112 clues", fmt.Sprintf("%d clues", clues), 1)
+	}
+	oneMore := head(113) + strings.Replace(ocrNote+clues(solution()), "\n0123456.", "\n01234567", 1)
+	// 0 and 7 mistaken for each other
+	swapped := strings.NewReplacer("0", "7", "7", "0").Replace(solution())
+	otherOCR := ocr[:len(ocr)-272] + swapped
+	oneLess := "\n.######.........\n"
+	for name, c := range map[string]struct {
+		puzzle, mask, ocr, sol string
+		noSolver               bool
+		want                   string // the reason; "" if the puzzle is replaced
+	}{
+		"the OCR contradicts itself":            {fromOCR, mask, strings.Replace(ocr, "\n012", "\n112", 1), "", false, "no solution"},
+		"the OCR contradicts itself, no solver": {fromOCR, mask, strings.Replace(ocr, "\n012", "\n112", 1), "", true, "no solution"},
+		"the OCR has no solution":               {fromOCR, mask, strings.Replace(ocr, "\n01234567", "\nC1234567", 1), "", false, "no solution"},
+		"the OCR has another digit":             {fromOCR, mask, otherOCR, "", false, "only the OCR"},
+		"the OCR has another digit, no solver":  {fromOCR, mask, otherOCR, "", true, "no solver"},
+		"clues are gone from the mask":          {fromSol, maskWith("\n#######.........\n", oneLess, 1, 111), ocr, sol, false, "lose 1 of its clues"},
+		"clue gone, still unique":               {oneMore, mask, ocr, "", false, "lose 1 of its clues"},
+		"mask by hand, no longer unique":        {fromSol, strings.Replace(mask, "\n#######.........\n", oneLess, 1), ocr, sol, false, "more than one solution"},
+		"mask by hand, no solver":               {fromSol, strings.Replace(mask, "\n#######.........\n", oneLess, 1), ocr, sol, true, "no solver"},
+		"mask of a solution":                    {fromSol, maskWith(".", "#", -1, 256), ocr, sol, false, "256 clues"},
+		"OCR and solution of another puzzle":    {fromSol, mask, fmt.Sprintf(ocrHead, "2012-05", 75) + otherSolution(), other, false, "contradict 2012-06_prevsolution"},
+		"written in another form":               {strings.Replace(fromSol, "\n0123", "\n0 1 2 3 ", 1), mask, ocr, other, false, "not built by -chain"},
+
+		"mask by hand":                       {oneMore, "# checked by eye\n" + mask, ocr, "", false, ""},
+		"more clues":                         {fromSol, maskWith("\n#######.", "\n########", 1, 113), ocr, sol, false, ""},
+		"the OCR was wrong":                  {fromOCR, mask, ocr, sol[:len(sol)-272] + swapped, false, ""},
+		"was from an unconfirmed one":        {strings.Replace(fromSol, "OCR match 99%", "OCR match 6%", 1), mask, fmt.Sprintf(ocrHead, "2012-05", 75) + otherSolution(), other, false, ""},
+		"had no solution":                    {strings.Replace(fromOCR, "\n012", "\n112", 1), mask, ocr, "", false, ""},
+		"had no solution, but one clue more": {strings.Replace(oneMore, "\n012", "\n112", 1), mask, ocr, "", false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HEXEXTRACT_FAKE", "count")
+			files := map[string]string{"2012-05.txt": c.puzzle, "2012-05_mask.txt": c.mask, "2012-05_ocr.txt": c.ocr, "2012-06_prevsolution.txt": c.sol}
+			maps.DeleteFunc(files, func(_, text string) bool { return text == "" })
+			dir, path := writeFiles(t, files), os.Args[0]
+			if c.noSolver {
+				path = ""
+			}
+			out := output(t, func() {
+				if err := chain(dir, path); err != nil {
+					t.Error(err)
+				}
+			})
+			got := readFiles(t, dir)
+			if kept := got["2012-05.txt"] == c.puzzle; kept != (c.want != "") || !strings.Contains(out, c.want) {
+				t.Errorf("%s\n%s", out, got["2012-05.txt"])
+			}
+			if name == "mask by hand" && !strings.Contains(out, "112 clues, 113 before") {
+				t.Error(out)
+			}
+			if len(got) != len(files) {
+				t.Error("files left behind:", slices.Sorted(maps.Keys(got)))
+			}
+			if c.want == "" || strings.Contains(out, "not built by -chain") {
+				return
+			}
+			if !strings.Contains(out, "delete 2012-05.txt") {
+				t.Error(out)
+			}
+		})
+	}
+}
+
+// An interrupted run must not leave half a file behind, so the old one is
+// not written to: a second name for it still shows the old text.
+func TestFilesAreReplacedAsAWhole(t *testing.T) {
+	t.Setenv("HEXEXTRACT_FAKE", "unique")
+	dir := writeFiles(t, archive())
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Link(filepath.Join(dir, "2012-05.txt"), link); err != nil {
+		t.Skip(err)
+	}
+	if err := chain(dir, os.Args[0]); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(link); err != nil || string(data) != archive()["2012-05.txt"] {
+		t.Errorf("%v: %s", err, data)
+	}
+	if got := readFiles(t, dir); len(got) != 3 || !chainBuilt(got["2012-05.txt"]) || got["2012-05.txt"] == archive()["2012-05.txt"] {
+		t.Error(got)
+	}
+	// a file that cannot be replaced leaves nothing behind either
+	dir = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(filepath.Join(dir, "a"), "text"); err == nil {
+		t.Error("no error")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Error(err, entries)
 	}
 }
 
